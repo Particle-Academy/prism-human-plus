@@ -27,19 +27,36 @@ final readonly class ToolDefinition
 
     public function digest(): string
     {
-        return 'sha256:'.substr(hash('sha256', json_encode(self::sortDeep(['name' => $this->name, 'description' => $this->description, 'inputSchema' => $this->inputSchema]), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)), 0, 32);
+        return 'sha256:'.substr(hash('sha256', self::canonical(['name' => $this->name, 'description' => $this->description, 'inputSchema' => $this->inputSchema])), 0, 32);
     }
 
-    private static function sortDeep(mixed $value): mixed
+    /**
+     * The canonical JSON the digest is taken over: the members of every object
+     * in key order, the elements of every array in their own order, each value
+     * written as json_encode() writes it.
+     *
+     * An object stays an object. A decoded map whose keys are the numbers
+     * 0..n-1 in another order reaches the provider as a JSON object, so sorting
+     * it must not turn it into the JSON array with the same values. Written out
+     * member by member, because every key is kept: casting the map to an object
+     * would let json_encode() skip a key that starts with a NUL byte.
+     */
+    private static function canonical(mixed $value): string
     {
         if (! is_array($value)) {
-            return $value;
+            return json_encode($value, self::FLAGS);
         }
-        $value = array_map(self::sortDeep(...), $value);
-        if (! array_is_list($value)) {
-            ksort($value);
+        if (array_is_list($value)) {
+            return '['.implode(',', array_map(self::canonical(...), $value)).']';
+        }
+        ksort($value);
+        $members = [];
+        foreach ($value as $key => $member) {
+            $members[] = json_encode((string) $key, self::FLAGS).':'.self::canonical($member);
         }
 
-        return $value;
+        return '{'.implode(',', $members).'}';
     }
+
+    private const FLAGS = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR;
 }

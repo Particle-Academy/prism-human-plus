@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A tool pin tells apart every two schemas the provider would receive as different JSON. A schema member written as an object whose keys are the numbers 0..n-1 in another order now digests as an object, not as the array with the same values, so a pinned tool whose `enum`, `const` or nested `properties` changes between the two forms is refused on discovery. Pins of schemas without such a member are unchanged.
 - Relay redirects stay same-origin and are read the way Guzzle reads `allow_redirects`: `['max' => 0]`, `['max' => null]`, any non-positive `max`, and values Guzzle would reject now turn redirects off on the call and on the injected client, and a smaller `max` is kept rather than raised to five.
 - New `followRedirects: false` option on both transports (and `RelayEndpoint`) turns relay redirects off for any injected client, including decorators whose own setting cannot be read.
 
