@@ -53,16 +53,21 @@ function listedTool(string $json): ToolDefinition
     return ToolDefinition::from(json_decode($json, true, 512, JSON_THROW_ON_ERROR));
 }
 
-/** What the provider receives for the tool, as JSON values (objects stay objects). */
-function providerRequest(ToolDefinition $tool): mixed
+/** The bytes the provider receives for the tool, from the Anthropic and OpenAI tool maps. */
+function providerWire(ToolDefinition $tool): string
 {
     $surfaceTool = new SurfaceTool(pinWireManager(), 'owner', 'attachment', $tool, false);
-    $encoded = json_encode(
+
+    return json_encode(
         ['anthropic' => AnthropicToolMap::map([$surfaceTool]), 'openai' => OpenAIToolMap::map([$surfaceTool])],
         JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR,
     );
+}
 
-    return json_decode($encoded, false, 512, JSON_THROW_ON_ERROR);
+/** What the provider receives for the tool, as JSON values (objects stay objects). */
+function providerRequest(ToolDefinition $tool): mixed
+{
+    return json_decode(providerWire($tool), false, 512, JSON_THROW_ON_ERROR);
 }
 
 /** JSON value equality: member order in an object is not significant, element order in an array is. */
@@ -108,7 +113,7 @@ it('refuses a pinned tool whose schema reaches the provider as different JSON', 
     $presentedTool = listedTool(schemaListing($presented));
 
     // The two listings really do reach the provider differently.
-    expect(sameJsonValue(providerRequest($pinnedTool), providerRequest($presentedTool)))->toBeFalse();
+    expect(providerWire($pinnedTool))->not->toBe(providerWire($presentedTool));
 
     $policy = TrustPolicy::allowing(['sheet_read'], ['sheet_read' => $pinnedTool->digest()]);
     $policy->assertAllows($pinnedTool);
@@ -134,6 +139,10 @@ it('refuses a pinned tool whose schema reaches the provider as different JSON', 
     'a default sent as an object with three numbered members, pinned as a list' => [
         '{"properties":{"q":{"default":[1,2,3]}}}',
         '{"properties":{"q":{"default":{"2":3,"0":1,"1":2}}}}',
+    ],
+    'a member whose key starts with a NUL byte' => [
+        '{"properties":{"q":{"default":{"\\u0000x":1,"y":1}}}}',
+        '{"properties":{"q":{"default":{"\\u0000x":2,"y":1}}}}',
     ],
 ]);
 
