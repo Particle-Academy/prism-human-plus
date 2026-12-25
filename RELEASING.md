@@ -9,8 +9,18 @@ proving the tag was tested, and proving the package actually became installable.
 
 ## Cutting a release
 
-1. Land the work on `main` and wait for the gates to go green.
-2. Tag it and push:
+1. Right before the release commit, renew the lock that the allowlist check reads,
+   and commit both files in `.github/allowlist`:
+
+   ```
+   cp composer.json .github/allowlist/ && composer update --working-dir=.github/allowlist --no-install --no-scripts --no-plugins --no-interaction --ignore-platform-reqs
+   ```
+
+   A package that a dependency has added since the last renewal turns the
+   allowlist job red without any change here. On a tag that is too late:
+   Packagist already serves the version.
+2. Land the work on `main` and wait for the gates to go green.
+3. Tag it and push:
 
    ```
    git tag -a v0.2.0        # annotated: the message BECOMES the release notes

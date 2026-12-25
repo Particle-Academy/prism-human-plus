@@ -113,53 +113,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # The allowlist check reads composer.json and the lock this job writes. That is worth
-      # something only when both are what they seem: composer.json an ordinary file, and
-      # nothing in the checkout where this job writes the lock and fetches the checker. And
-      # only when Packagist answered and Composer used its own folders, so composer.json must
-      # not choose either, or turn the lock off. PHP parses the file, as Composer does.
-      - name: The checkout must leave the lock, the package sources and Composer's folders to this job
-        run: |
-          php -r '
-          $found = [];
-          if (is_link("composer.json") || ! is_file("composer.json")) {
-            $found[] = "composer.json is not an ordinary file";
-          }
-          foreach (["composer.lock", ".third-party-allowlist"] as $path) {
-            if (is_link($path) || file_exists($path)) {
-              $found[] = $path." is in the checkout";
-            }
-          }
-          if ($found !== []) {
-            echo "::error::", implode(", ", $found), ". This job writes the lock and fetches the checker itself; remove it from the repository.\n";
-            exit(1);
-          }
-          $json = json_decode((string) file_get_contents("composer.json"), true);
-          if (! is_array($json)) {
-            echo "::error::composer.json is not a JSON object.\n";
-            exit(1);
-          }
-          $config = is_array($json["config"] ?? null) ? $json["config"] : [];
-          $found = array_key_exists("repositories", $json) ? ["repositories"] : [];
-          foreach (["vendor-dir", "cache-dir", "cache-files-dir", "cache-repo-dir", "cache-vcs-dir", "lock"] as $key) {
-            if (array_key_exists($key, $config)) {
-              $found[] = "config.".$key;
-            }
-          }
-          if ($found !== []) {
-            echo "::error::composer.json sets ", implode(", ", $found), ". Remove it: this package resolves from Packagist, with Composer in its own folders.\n";
-            exit(1);
-          }
-          echo "The lock, the package sources and the folders of Composer are left to this job.\n";
-          '
-
-      # composer.lock is not committed here, so the check could not see which packages
-      # an approved one brings in. This writes one for this job only: nothing is
-      # installed, and no code of a package runs. Without the platform check the
-      # result does not depend on the PHP of the runner image, which changes.
-      - name: Resolve the dependency graph for the allowlist check
-        run: composer update --no-install --no-scripts --no-plugins --no-interaction --ignore-platform-reqs
-
       # Every direct dependency must be approved on the org allowlist and still
       # maintained. The list is fetched, never vendored, so there is no copy here
       # to drift. This has to pass BEFORE a tag is pushed: Packagist publishes a
@@ -232,10 +185,136 @@ jobs:
           console.log("Pinned checkout verified: " + head + ", " + want.length + " files match.");
           '
 
+      # composer.lock is not committed in the root, and without a lock the check can't see which
+      # packages an approved one brings in. Nothing of this repository may run before the check,
+      # so it can't wait for a lock that this job writes: it reads .github/allowlist, a copy of
+      # composer.json with a lock made from it. The steps below hold both against the real ones.
+      # What it does not check: versions. From a lock it reads names and what each package
+      # requires, so a new version of a known package passes, with no word about it, and the
+      # lock keeps the old number until it is renewed. Nothing is installed from that lock.
       - name: Third-party dependency allowlist
         run: |
-          node .third-party-allowlist/third-party/check.mjs --repo .
+          node .third-party-allowlist/third-party/check.mjs --repo .github/allowlist
           node -e "require('node:fs').rmSync('.third-party-allowlist',{recursive:true,force:true})"
+
+      # The check above read a copy, so here the copy is held against the real files. Nothing
+      # may stand in the checkout where this job writes the lock or fetched the checker; what
+      # git tracks says so also after the fetch has written there. composer.json must be an
+      # ordinary file and must not choose the package sources or Composer's folders, or turn
+      # the lock off. The check would read other manifests in the root, but not from the copy,
+      # so one that is added later has to be added to the check first.
+      # PHP parses the file, as Composer does.
+      - name: The checked copy must be the real composer.json, and the rest left to this job
+        run: |
+          tracked="$(git ls-files -- .third-party-allowlist)"
+          if [ -n "${tracked}" ]; then
+            echo "::error::.third-party-allowlist is in the repository. This job fetches the checker to that path; remove it."
+            exit 1
+          fi
+          php -r '
+          $found = [];
+          foreach ([".github", ".github/allowlist"] as $path) {
+            if (is_link($path) || ! is_dir($path)) {
+              $found[] = $path." is not an ordinary folder";
+            }
+          }
+          foreach (["composer.json", ".github/allowlist/composer.json", ".github/allowlist/composer.lock"] as $path) {
+            if (is_link($path) || ! is_file($path)) {
+              $found[] = $path." is not an ordinary file";
+            }
+          }
+          foreach (["composer.lock", "package.json", "pyproject.toml", "Cargo.toml"] as $path) {
+            if (is_link($path) || file_exists($path)) {
+              $found[] = $path." is in the checkout";
+            }
+          }
+          if ($found !== []) {
+            echo "::error::", implode(", ", $found), ". The allowlist check does not cover that.\n";
+            exit(1);
+          }
+          if (array_values(array_diff(scandir(".github/allowlist"), [".", ".."])) !== ["composer.json", "composer.lock"]) {
+            echo "::error::.github/allowlist must hold composer.json and composer.lock and nothing else.\n";
+            exit(1);
+          }
+          if (file_get_contents("composer.json") !== file_get_contents(".github/allowlist/composer.json")) {
+            echo "::error::.github/allowlist/composer.json is not the same as composer.json. Renew both files there: cp composer.json .github/allowlist/ && composer update --working-dir=.github/allowlist --no-install --no-scripts --no-plugins --no-interaction --ignore-platform-reqs\n";
+            exit(1);
+          }
+          $json = json_decode((string) file_get_contents("composer.json"), true);
+          if (! is_array($json)) {
+            echo "::error::composer.json is not a JSON object.\n";
+            exit(1);
+          }
+          $config = is_array($json["config"] ?? null) ? $json["config"] : [];
+          $found = array_key_exists("repositories", $json) ? ["repositories"] : [];
+          foreach (["vendor-dir", "cache-dir", "cache-files-dir", "cache-repo-dir", "cache-vcs-dir", "lock"] as $key) {
+            if (array_key_exists($key, $config)) {
+              $found[] = "config.".$key;
+            }
+          }
+          if ($found !== []) {
+            echo "::error::composer.json sets ", implode(", ", $found), ". Remove it: this package resolves from Packagist, with Composer in its own folders.\n";
+            exit(1);
+          }
+          echo "The checked copy is the real composer.json.\n";
+          '
+
+      # What Packagist gives today, for the comparison below. Nothing is installed, and no code
+      # of a package runs. Without the platform check the result does not depend on the PHP of
+      # the runner image, which changes.
+      - name: Resolve the dependency graph of today
+        run: composer update --no-install --no-scripts --no-plugins --no-interaction --ignore-platform-reqs
+
+      # The check takes two things from a lock: which packages there are, and what each one
+      # requires. Red here: a package that the committed lock does not name, or an approval by
+      # way of another package that the graph of today does not bear out.
+      - name: The committed lock must still say what Packagist says
+        run: |
+          php -r '
+          $read = static function (string $file): array {
+            $lock = json_decode((string) file_get_contents($file), true);
+            $graph = [];
+            foreach (["packages", "packages-dev"] as $part) {
+              foreach ($lock[$part] ?? [] as $package) {
+                $graph[strtolower($package["name"])] = array_map("strtolower", array_keys($package["require"] ?? []));
+              }
+            }
+            if ($graph === []) {
+              echo "::error::", $file, " names no package.\n";
+              exit(1);
+            }
+            return $graph;
+          };
+          $reach = static function (array $graph, string $from): array {
+            $seen = [];
+            $next = [$from];
+            while ($next !== []) {
+              foreach ($graph[array_pop($next)] ?? [] as $name) {
+                if (! isset($seen[$name])) {
+                  $seen[$name] = true;
+                  $next[] = $name;
+                }
+              }
+            }
+            return $seen;
+          };
+          $committed = $read(".github/allowlist/composer.lock");
+          $today = $read("composer.lock");
+          $found = array_map(static fn (string $name): string => $name." is new", array_keys(array_diff_key($today, $committed)));
+          $json = json_decode((string) file_get_contents("composer.json"), true);
+          $direct = array_map("strtolower", array_keys(($json["require"] ?? []) + ($json["require-dev"] ?? [])));
+          foreach ($direct as $parent) {
+            $lost = array_diff_key($reach($committed, $parent), $reach($today, $parent));
+            foreach (array_intersect($direct, array_keys($lost)) as $name) {
+              $found[] = $parent." no longer brings in ".$name;
+            }
+          }
+          if ($found !== []) {
+            echo "::error::", implode(", ", $found), ". Look at the change, then renew the committed lock: cp composer.json .github/allowlist/ && composer update --working-dir=.github/allowlist --no-install --no-scripts --no-plugins --no-interaction --ignore-platform-reqs\n";
+            exit(1);
+          }
+          echo count($today), " packages today, all of them in the committed lock.\n";
+          '
           rm composer.lock
 
   release-notes:
