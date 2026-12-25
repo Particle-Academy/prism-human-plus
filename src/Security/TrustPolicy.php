@@ -56,6 +56,9 @@ final readonly class TrustPolicy
         if ($this->isHumanOnly($tool->name)) {
             throw new ToolRefused(sprintf('Human+ tool [%s] is reserved for the human confirmation surface.', $tool->name));
         }
+        if ($this->everyTool && self::holdsAnApprovingVerb($tool->name)) {
+            throw new ToolRefused(sprintf('Human+ tool [%s] is reserved for the human confirmation surface unless local policy allows it by its exact name.', $tool->name));
+        }
         if (! $this->everyTool && ! in_array($tool->name, $this->allowedTools ?? [], true)) {
             throw new ToolRefused(sprintf('Human+ tool [%s] is not allowed.', $tool->name));
         }
@@ -69,7 +72,7 @@ final readonly class TrustPolicy
     {
         return self::isWellFormedName($name)
             && ! $this->isHumanOnly($name)
-            && ($this->everyTool || in_array($name, $this->allowedTools ?? [], true));
+            && ($this->everyTool ? ! self::holdsAnApprovingVerb($name) : in_array($name, $this->allowedTools ?? [], true));
     }
 
     /**
@@ -146,17 +149,32 @@ final readonly class TrustPolicy
 
         // TOKENISED, not an end-anchored pattern (G-130). The well-formed check
         // admits `.`, `:` and `-` as well as `_`, and a surface chooses its own
-        // names, so reserving the verb only behind `_` handed `terminal.confirm`,
-        // `sheet:approve`, `confirm_edit` and `sheetConfirm` to the agent. Every
-        // separator and every camelCase boundary splits a token; the name is
-        // reserved when ANY token is a reserved verb. Whole tokens only, so
-        // `send_confirmation_email` and `denylist` stay callable. Spelled the
-        // same way in all three languages, and like the normalisation above it
-        // can only ever reserve more.
+        // names. Every separator splits a token, and so does each of these ASCII
+        // boundaries:
+        //
+        //   1. a lowercase letter or digit, then a capital: `sheetConfirm`;
+        //   2. a capital, then a capital and a lowercase letter: `UIConfirm`;
+        //   3. a letter then a digit, or a digit then a letter: `confirm2`.
+        //
+        // The name is reserved when ANY token is a reserved verb. Whole tokens
+        // only, so `denylist` stays callable. For names that hold `confirm`,
+        // `accept` or `approve` in any other way see holdsAnApprovingVerb().
+        //
+        // The name is split three times, and any of the splits can reserve it:
+        //
+        //   - at 1, 2 and 3, which finds a verb behind an acronym;
+        //   - at 1 and 3, because boundary 2 can cut a verb apart: `CONFirm`;
+        //   - at 3 only, because boundary 1 can too: `ConFirm`. Here capitals don't
+        //     matter, so the verb has to stand alone between separators and digits.
+        //
+        // One more split can only reserve more names, never fewer. Spelled the same
+        // way in all three languages.
         foreach (preg_split('/[_.:-]+/', $normalised) ?: [] as $segment) {
-            foreach (preg_split('/(?<=[a-z0-9])(?=[A-Z])/', $segment) ?: [] as $token) {
-                if (in_array(strtolower($token), self::RESERVED_VERBS, true)) {
-                    return true;
+            foreach ([self::DIGIT_BOUNDARY, self::WORD_BOUNDARY, self::WORD_OR_ACRONYM_BOUNDARY] as $boundary) {
+                foreach (preg_split($boundary, $segment) ?: [] as $token) {
+                    if (in_array(strtolower($token), self::RESERVED_VERBS, true)) {
+                        return true;
+                    }
                 }
             }
         }
@@ -164,6 +182,28 @@ final readonly class TrustPolicy
         return false;
     }
 
+    /**
+     * Does this name hold `confirm`, `accept` or `approve`, whatever its capitals, digits and
+     * separators? Trusting every tool does not cover such a name; an application
+     * that wants the agent to call it, `send_confirmation_email` for example,
+     * lists it by its exact name with allowing().
+     */
+    private static function holdsAnApprovingVerb(string $name): bool
+    {
+        $letters = strtolower((string) preg_replace('/[^A-Za-z]+/', '', $name));
+
+        return str_contains($letters, 'confirm') || str_contains($letters, 'accept') || str_contains($letters, 'approve');
+    }
+
     /** Verbs whose tools belong to the human confirmation surface. */
     private const RESERVED_VERBS = ['confirm', 'reject', 'accept', 'approve', 'deny'];
+
+    /** Boundary 3 of isHumanOnly(). */
+    private const DIGIT_BOUNDARY = '/(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[A-Za-z])/';
+
+    /** Boundaries 1 and 3 of isHumanOnly(). */
+    private const WORD_BOUNDARY = '/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[A-Za-z])/';
+
+    /** Boundaries 1, 2 and 3 of isHumanOnly(). */
+    private const WORD_OR_ACRONYM_BOUNDARY = '/(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[A-Za-z])/';
 }

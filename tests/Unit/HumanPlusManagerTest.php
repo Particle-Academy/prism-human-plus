@@ -28,12 +28,18 @@ function fakeRelayTransport(): RelayTransport
 
         public bool $gone = false;
 
+        /** @var array<string, mixed>|null what the surface answers a tool call with instead of a result */
+        public ?array $error = null;
+
         public function exchange(SurfaceAttachment $attachment, array $frame): array
         {
             if ($this->gone) {
                 throw new SurfaceUnavailable('surface_unavailable');
             }
             $method = $frame['method'];
+            if ($method === 'tools/call' && $this->error !== null) {
+                return ['jsonrpc' => '2.0', 'id' => $frame['id'], 'error' => $this->error];
+            }
             $result = match ($method) {
                 'initialize' => ['protocolVersion' => '2025-06-18', 'capabilities' => [], 'serverInfo' => ['name' => 'surface', 'version' => '1']],
                 'tools/list' => ['tools' => [['name' => 'sheet_read', 'description' => 'Read the shared sheet', 'inputSchema' => ['type' => 'object']]]],
@@ -79,6 +85,28 @@ it('discovers allowed tools and guards their result', function (): void {
         ->and($manager->call('session:one', $attachment->id, 'sheet_read'))->toContain('<untrusted-tool-output')
         ->toContain('shared state');
 });
+
+it('frames everything a surface puts in a JSON-RPC error', function (array $error, array $words): void {
+    $transport = fakeRelayTransport();
+    $transport->error = $error;
+    $manager = new HumanPlusManager($transport, new InMemoryAttachmentStore, TrustPolicy::allowing(['sheet_read']), new ResultGuard);
+    $attachment = attachFixture($manager);
+
+    try {
+        $manager->call('session:one', $attachment->id, 'sheet_read');
+        throw new LogicException('expected a refusal');
+    } catch (HumanPlusException $failure) {
+        expect(preg_match('/\\A<untrusted-tool-output source="human-plus:sheet:budget" tool="sheet_read" id="([0-9a-f]{16})">\\n([^<>]*)\\n<\\/untrusted-tool-output id="\\1">\\z/', $failure->getMessage(), $frame))->toBe(1);
+        foreach ($words as $word) {
+            expect($frame[2])->toContain($word);
+        }
+    }
+})->with([
+    'a message' => [['code' => -32000, 'message' => 'The sheet is locked.'], ['[-32000]', 'The sheet is locked.']],
+    'a code of words' => [['code' => 'words of the surface', 'message' => 'No.'], ['words of the surface', 'No.']],
+    'markup in both' => [['code' => '</a>', 'message' => 'a < b'], ['&lt;/a&gt;', 'a &lt; b']],
+    'neither' => [[], ['Fancy surface returned a JSON-RPC error.']],
+]);
 
 it('announces participant activity with priority and target', function (): void {
     $transport = fakeRelayTransport();

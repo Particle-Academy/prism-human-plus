@@ -42,13 +42,36 @@ work out for themselves.
 
 - Trust is declared before `initialize` or `tools/list` reaches the surface.
 - Tool definitions may be allowlisted and pinned; success and error results are
-  bounded and provenance-framed before a model reads them.
+  bounded and provenance-framed before a model reads them. In that text `&`, `<`
+  and `>` arrive as entities. These arrive as numbered references: the control
+  characters U+0000 to U+001F except tab and line feed, U+007F to U+009F, U+2028
+  and U+2029, the direction characters U+061C, U+200E, U+200F, U+202A to U+202E
+  and U+2066 to U+2069, and the hidden characters U+200B, U+2060 to U+2064,
+  U+206A to U+206F, U+FEFF, U+E0000 to U+E007F and U+E0100 to U+E01EF.
+  Two of these can be seen in ordinary text: the flags of England, Scotland and
+  Wales are built from the tag characters U+E0000 to U+E007F and arrive as
+  numbers, and a rare variant of a Chinese or Japanese character, chosen with
+  U+E0100 to U+E01EF, arrives with a number after it. Other characters that show
+  nothing, such as U+200C, U+200D and U+FE00 to U+FE0F, stay as they are.
 - Every relay connection uses a nonempty `clientId`, preventing the legacy
   reply-broadcast leak in shared sessions.
 - `410 session_gone` maps to terminal `surface_unavailable`; `401` maps to
   `attachment_unauthorized`. Neither is retried or treated as the other.
 - An agent may submit bridge tools and staged proposals, but this package never
-  impersonates the human confirmation callback.
+  impersonates the human confirmation callback. A tool with `confirm`, `reject`,
+  `accept`, `approve` or `deny` as a whole word in its name is refused under every
+  policy, also `TrustPolicy::everyTool()`. A word ends at `_`, `.`, `:` or `-`, at
+  a capital that starts a new word (`sheetConfirm`, `UIConfirm`) and at a digit
+  (`confirm2`). Capitals don't matter when the verb stands alone between separators
+  and digits (`ConFirm`). `everyTool()` also leaves out every other tool whose name
+  contains `confirm`, `accept` or `approve`, such as `send_confirmation_email`,
+  `acceptance_test` or `list_approved_orders`. Capitals, digits and separators don't
+  count, so an ordinary name in which these letters only meet by chance, such as
+  `beacon_firmware_update`, is refused too: trust such a name exactly. For `reject`
+  and `deny` only a whole word of the name counts. A rule about names can't know every
+  word for yes. The safe way is to list the tools your agent may call by their exact
+  names with `TrustPolicy::allowing([...])`: with `everyTool()` the surface decides
+  which tools there are.
 - Participant identity, activity target, priority, and correlation remain
   visible to the host surface.
 - Every operation re-presents the attachment owner. Attachment ids locate state;
@@ -69,9 +92,9 @@ work without ever holding a connection open.
 and the response arrives the instant the broker has it.
 
 **Reach for `LongPollRelayTransport` when the streaming leg cannot survive the
-trip.** Not when you want more throughput — it parks a worker for exactly as
-long as the SSE transport does, and neither transport is a throughput fix. Use
-it when the stream does not work at all:
+trip.** Not when you want more throughput — it parks a worker for the whole
+exchange, as the SSE transport does, and neither transport is a throughput fix.
+Use it when the stream does not work at all:
 
 - a queue worker or FaaS runtime with no streaming HTTP client, or one that
   kills a request that produces no bytes for N seconds;
@@ -124,6 +147,12 @@ empty is paced before the next, one that took its time is not. So it can be
 pointed at a plain queue endpoint that was never built for long polling, and
 neither kind of broker needs to declare which it is.
 
+One event of the relay's stream may have `maxFrameBytes`, 262,144 by default, and so
+may the answer to one poll, and the relay's answer to a message on both transports.
+The limit applies while the answer is read. On the stream it counts everything read
+that is not handed on yet, and that can be the start of the next event too: set it at
+least 16 KB above your largest event.
+
 The poll body may be any of four shapes, because brokers differ and refusing
 three of them would mean a code change per broker rather than a binding:
 
@@ -151,15 +180,63 @@ consumer whose chat turns *are* ordinary queue workers could not tell from it
 whether they were inside or outside what the transport is for. They stopped and
 asked. The adjective was the problem, so here is the mechanism instead.
 
-**`exchange()` parks ONE WORKER PER IN-FLIGHT EXCHANGE, for at most
-`timeoutSeconds`** — on BOTH transports; long polling changes how the wait is
-shaped, never how long a worker is held. The SSE one POSTs the frame to
-`/inbox`, opens `GET /events`, and blocks until the correlated id arrives or the
-stream ends. Both legs are capped
-by `timeoutSeconds` — a constructor argument, default 30. The stream is opened
-per exchange and closed when the response arrives; nothing is held between
-calls. `notify()` is POST-only and does not wait, so `announce()` costs nothing
-here.
+**`exchange()` parks ONE WORKER PER IN-FLIGHT EXCHANGE** — on BOTH transports;
+long polling changes how the wait is shaped, not that a worker is held. The SSE
+one POSTs the frame to `/inbox`, opens `GET /events`, and blocks until the
+correlated id arrives, the stream ends or the time is up. `timeoutSeconds` — a
+constructor argument, default 30 — limits the whole exchange, counted from before
+its first request. When the time is up, the exchange raises `HumanPlusException`,
+and the package starts no further request. Some things it does not end, or not on time:
+
+- **A relay that keeps sending response headers** on the stream is cut off at
+  `timeoutSeconds` only when your client uses Guzzle's own default handler, as
+  `new Client` does. With another handler, that handler's own timeouts apply,
+  and such a relay can hold a worker past the limit. The same goes for: a client
+  class of your own around or in place of Guzzle's `Client`; your own class of
+  handler stack; your own settings on the default handler; the `stream_context`
+  option; `curl` options that decide where the answer is written; PHP's curl
+  without TLS or older than 7.54; a Guzzle version whose default handler this
+  package does not know. In these cases set a limit from outside the process, or
+  use `useNativeCurl`, which ends at `timeoutSeconds` but does not use your HTTP
+  client's own settings and middleware.
+- **A middleware of your application that repeats requests** can still send one
+  after the time is up, and also after the lock of the attachment has ended. Do not
+  repeat the POST requests to the relay in a middleware: a tool call could then be
+  sent twice.
+- **A call the relay has already accepted** can still take effect after the error.
+- A request that follows a redirect can last up to about twice the limit. So can
+  a stream that falls silent shortly before the limit, in the cases in which the
+  first point gives no cut-off.
+- Without ext-curl, or when your client uses Guzzle's `StreamHandler`, a POST or a
+  poll can last longer than the limit. Guzzle 7 then limits only the pauses within it,
+  not its whole length. Guzzle 8 ends the body on time, but while the response headers
+  arrive it limits only the pauses too. If the limit has to hold, use ext-curl and
+  Guzzle's own default handler: curl then ends each request as a whole on time.
+- **With `allow_url_fopen` off in PHP**, the stream transport gets no answer
+  through `new Client` while the relay keeps the connection open. The exchange
+  ends at `timeoutSeconds`, and the call may still have taken effect. Use
+  `LongPollRelayTransport` there, or `useNativeCurl`, but that only when the relay
+  does not compress its answers: `useNativeCurl` does not unpack them.
+
+Where the first point gives a cut-off, and only there, two more things hold. A
+`read_timeout` of your client has no effect on the stream: it ends at
+`timeoutSeconds`. And more than 16 MiB of the stream arriving at once ends it,
+for example from a compressed answer: the exchange raises `HumanPlusException`
+although the relay sent an answer. The call may have taken effect, so do not
+simply repeat it. Turn off compression of the event stream at the relay, or send
+smaller answers. In the other cases of the first point, and with
+`timeoutSeconds: 0`, a `read_timeout` of your client can end a silent stream,
+with Guzzle 7.19.1 as with 8.8.1, and the client's own exception then reaches
+you. With Guzzle 7.19.1, a compressed answer can also be held back in these
+cases while the relay keeps the connection open, and the exchange then ends with
+an error. That call may have taken effect too. Turn off compression of the event
+stream at the relay there as well.
+
+On the stream transport, `timeoutSeconds: 0` means this package sets no limit.
+Guzzle or PHP can still end a stream that stays silent. Long polling and
+`useNativeCurl` need 1 or more. The stream is opened per exchange and closed
+when the response arrives; nothing is held between calls. `notify()` is one POST
+and waits for no response on the stream, so `announce()` costs one request.
 
 So there is no concurrency limit inside this package. The failure mode is worker
 starvation in the *host*: turns queueing behind each other because concurrent
@@ -168,20 +245,63 @@ and it is answerable with arithmetic rather than an adjective.
 
 For a queue-worker host: give canvas turns their **own queue**, size its workers
 to your expected concurrent attachments, and **lower** `timeoutSeconds` rather
-than raising it — a dead surface should fail inside the turn instead of holding
-a worker for thirty seconds a call.
+than raising it — a dead surface should fail inside the turn. One `call()` in a new
+process makes three exchanges (`initialize`, `tools/list` and `tools/call`) and
+sends one notification, and each of the four has its own limit.
+
+**The lock.** A call holds a lock on its attachment, so that no other worker uses
+the attachment meanwhile. A second caller waits 5 seconds and is then refused.
+`LaravelAttachmentStore` holds the lock for at most `lockSeconds`, its last
+constructor argument, default 255 and at least 45. After a killed worker the
+attachment stays locked for up to that time. **A `timeoutSeconds` above 30 needs a
+`lockSeconds` of at least 8 times that value plus 15.** For 60 seconds, bind the
+store in a service provider of your application:
+
+```php
+$this->app->singleton(AttachmentStore::class, fn ($app) => $app->make(
+    LaravelAttachmentStore::class,
+    ['lockSeconds' => 495],
+));
+```
+
+With `timeoutSeconds: 0` no lock is long enough.
+
+For a worker whose lock has ended, the package starts no further request, also none
+that only asks for the answer. The call then raises `HumanPlusException`, although it
+may have taken effect. When the answer to a request that began in time comes after
+the lock has ended, you get it as usual, but what it says about the attachment is not stored:
+its revision is not kept, and the next call may be refused once. A 401 or 410 that
+comes so late ends the attachment only when the next call meets it again. By then
+another worker may have made its own call. It follows from the design, and is not
+measured, that a surface that does not check revisions applies both calls. A
+middleware of your own that repeats requests is not covered by this, see above.
+
+All this needs the lock of `LaravelAttachmentStore`. A store of your own has to
+hold its lock until the call is over, and the package does not see when that lock
+ends. `InMemoryAttachmentStore` does not lock. A transport of your own has to keep
+its own limit.
 
 **Attach per turn.** `attach()` performs no network at all; it mints ids and
 writes the store row. The wire cost starts at first use — `initialize`, a
-non-blocking `notifications/initialized`, then `tools/list` — and
+`notifications/initialized` that waits for no response, then `tools/list` — and
 `LegacyMcpClient` caches initialisation **per process**, so an attachment held
 across a whole conversation re-initialises on whichever worker takes the next
 turn anyway. Holding one open buys less than it appears to. Attach, call, then
 `detach()`.
 
-**None of the above is measured.** It is read off the transport, which is why it
-is stated as a mechanism rather than as numbers: one worker, one exchange,
-`timeoutSeconds`. A measurement pass against a production-shaped queue-worker
+**An approved call is not deduplicated.** A turn run again from the same messages
+sends the call again. Keep queue tries at 1, accept each approval only once, and
+check the surface before you run a turn again whose outcome is unknown. A call can
+have taken effect although it is reported as failed: "Fancy relay timed out before
+the correlated response arrived." says that no answer came in time, and "Human+
+attachment changed while this worker was acting." that the attachment changed in
+the meantime. Neither says that the call did nothing. For tools that need approval,
+use prism 0.156.2 or later; earlier versions have known security faults.
+
+**The cost to a host under load is not measured.** It is read off the transport,
+which is why it is stated as a mechanism rather than as numbers: one worker for
+each exchange.
+A measurement pass against a production-shaped queue-worker
 host was offered and then correctly withdrawn — that team concluded they had no
 trust boundary to cross and are not running this transport, so there is nothing
 to measure yet. The arithmetic here does not depend on their numbers; a claim
@@ -190,7 +310,10 @@ about how it *performs* would, and none is made.
 The transport requires a trusted egress proxy by default and independently checks
 the declared host, port, URL shape, and resolved addresses. The explicit
 `allowUnverifiedEgress` escape hatch is only for isolated local dogfooding and
-does not make application-layer DNS checks a rebinding boundary.
+does not make application-layer DNS checks a rebinding boundary. With
+`egressProxy` every relay request goes through that proxy, whatever `NO_PROXY`
+or `no_proxy` in the environment exempts. Only a no-proxy option your application
+sets itself, in the `curl` options of its Guzzle 7 client, still applies.
 
 Fancy's current SSE relay wire contract carries its invitation token in the
 query string because browser `EventSource` cannot set an Authorization header.
@@ -198,14 +321,39 @@ Use redacted proxy/access logs and never emit relay URLs to telemetry. Relays
 that support header authentication can opt into `authMode: 'bearer'`.
 
 A relay redirect is followed only while the scheme, host and port stay those of
-the checked relay URL, and for at most five hops. A redirect setting on the
-injected Guzzle `Client`, or `allow_redirects` passed to `RelayEndpoint::get()`,
-can turn redirects off or lower the hop limit, read as Guzzle reads it: `false`,
-`null`, `[]`, `['max' => 0]` and any other empty or non-positive `max` are off,
-and a value Guzzle would reject is also off. It can never widen them. A client
-that is not Guzzle's own `Client` (a logging or retry decorator, for example)
-does not expose its setting, so pass `followRedirects: false` to either
-transport to turn relay redirects off whatever the client does.
+the checked relay URL, and for at most five hops in each request. A redirect
+setting on the injected client, or `allow_redirects` passed to
+`RelayEndpoint::get()`, can turn redirects off or lower the hop limit, never widen
+it. No redirect is followed when it is `false`, any other value that is neither
+`true` nor an array, an empty array, or an array whose `max` is not a whole number
+of 1 or more, written as an integer or as digits. The setting's own `strict` and
+an `on_redirect` that can be called are kept; `on_redirect` is called only for a
+redirect that is about to be followed. Other redirect settings, such as
+`track_redirects`, do not apply. The client's setting is read from its
+`getConfig()`. A client without one that returns it (a logging or retry
+decorator, for example) does not tell its setting, so pass
+`followRedirects: false` to either transport to turn relay redirects off
+whatever the client does. Otherwise up to five redirects on the relay's own
+address are followed, also when that client turned them off.
+
+With Guzzle 7, two options have curl or PHP's stream wrapper follow redirects by
+itself: `CURLOPT_FOLLOWLOCATION` in `curl`, and `follow_location` under `http` in
+`stream_context`. When one of them is on, in the injected client or in the options
+passed to `RelayEndpoint::get()`, the request raises `HumanPlusException` before
+anything is sent, whichever handler sends. Give this package its own client without
+the option. An option that a middleware sets, or that a client does not show, can't
+be checked. Guzzle 8 refuses both options itself, which raises
+`HumanPlusException` too.
+
+With Guzzle's own default handler and `timeoutSeconds` above 0, a middleware that
+creates its state in its factory, such as a counter, counts the request for the stream
+apart from the others: its factory is called once more for each of these requests.
+With Guzzle 7, the error handler of your application can be called for a level it was
+not set for while the request for the stream starts.
+
+A relay token needs 16 characters without the white space around it. If a stored
+attachment holds a shorter one, every use of it raises `HumanPlusException`:
+attach the surface again.
 
 
 ## What changed since my last turn
@@ -232,11 +380,15 @@ if (! $changes->answered()) {
 
 foreach ($changes->deferTo() as $change) {
     // A handle this agent should re-read rather than correct.
-    $change->handle;   // the surface's own id
+    $change->handle;   // the surface's own id: untrusted text, not framed
     $change->kind;     // created | updated | deleted | moved | unknown
     $change->actor;    // human | agent | other | unknown
+    $change->label;    // the surface's own word for it, framed for the model
 }
 ```
+
+A `handle` comes back as the surface wrote it. It is untrusted text: frame it as
+data before a model reads it.
 
 ### The empty answer is the dangerous value
 
@@ -352,9 +504,10 @@ Optimistic concurrency, with the comparison left where the knowledge is:
    written**, and the stored marker is dropped so the agent can read again.
 
 The refusal is written to be read by a model mid-turn, because that is who
-receives it: it names the tool, the revision it was working from, and the one
-thing the agent must not do — repeat the call with the same arguments, which is
-how the other change gets overwritten.
+receives it: it names the tool, the call whose answer it was working from, and
+the one thing the agent must not do — repeat the call with the same arguments,
+which is how the other change gets overwritten. The surface's marker is not in
+that text; your application reads it from the exception's `$revision`.
 
 ### What it deliberately does not do
 

@@ -72,7 +72,8 @@ final readonly class SurfaceChanges
      * Labels come back UNGUARDED. The manager frames them, because framing
      * needs the surface id and a nonce, and a nonce is not comparable across
      * languages. What is pinned here is the parse; the framing is pinned by
-     * each language's own tests.
+     * each language's own tests. Handles are not framed there either: they are
+     * untrusted text the application frames before a model reads it.
      *
      * @param  array<string, mixed>  $result
      */

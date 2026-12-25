@@ -8,6 +8,7 @@ use GuzzleHttp\ClientInterface;
 use Prism\HumanPlus\Contracts\RelayTransport;
 use Prism\HumanPlus\Data\SurfaceAttachment;
 use Prism\HumanPlus\Exceptions\HumanPlusException;
+use Psr\Http\Message\ResponseInterface;
 
 /**
  * A relay transport that never holds a connection open.
@@ -21,7 +22,7 @@ use Prism\HumanPlus\Exceptions\HumanPlusException;
  *
  * It stops working when the host cannot hold a streaming response open. That is
  * not a throughput complaint and this transport is not a throughput fix — **it
- * parks a worker for exactly as long as the SSE transport does.** It is for the
+ * parks a worker for the whole exchange, as the SSE transport does.** It is for the
  * hosts where the streaming leg does not survive the trip at all:
  *
  * - a queue worker or FaaS runtime that has no streaming HTTP client, or kills
@@ -114,6 +115,7 @@ final readonly class LongPollRelayTransport implements RelayTransport
             $allowUnverifiedEgress,
             $authMode,
             $followRedirects,
+            $maxFrameBytes,
         );
     }
 
@@ -135,26 +137,20 @@ final readonly class LongPollRelayTransport implements RelayTransport
      */
     public function exchange(SurfaceAttachment $attachment, array $frame): array
     {
+        $deadline = microtime(true) + $this->timeoutSeconds;
         $this->endpoint->post($attachment, 'inbox', $frame);
 
         $expectedId = $frame['id'] ?? null;
         $cursor = null;
-        $deadline = microtime(true) + $this->timeoutSeconds;
 
-        while (microtime(true) < $deadline) {
-            $remaining = $deadline - microtime(true);
+        while (($remaining = $deadline - microtime(true)) > 0) {
             $startedAt = microtime(true);
 
-            $response = $this->endpoint->get($attachment, $this->pollPath, [
+            $body = $this->poll($attachment, [
                 'direction' => 'outbound',
                 'wait' => (string) max(1, (int) min($this->pollWaitSeconds, ceil($remaining))),
                 ...($cursor === null ? [] : ['after' => $cursor]),
-            ]);
-
-            $body = (string) $response->getBody();
-            if (strlen($body) > $this->maxFrameBytes) {
-                throw new HumanPlusException('Fancy relay response exceeded the frame byte budget.');
-            }
+            ], $remaining);
 
             $decoded = $body === '' ? null : json_decode($body, true, 512, JSON_THROW_ON_ERROR);
             $cursor = self::cursorFrom($decoded) ?? $cursor;
@@ -169,6 +165,34 @@ final readonly class LongPollRelayTransport implements RelayTransport
         }
 
         throw new HumanPlusException('Fancy relay did not deliver the correlated response before the exchange timed out.');
+    }
+
+    /**
+     * The body of one poll. The byte limit holds while the answer is read and
+     * unpacked, so an answer over it is never in memory as a whole.
+     *
+     * @param  array<string, string>  $query
+     */
+    private function poll(SurfaceAttachment $attachment, array $query, float $timeout): string
+    {
+        $answer = new AnswerBuffer($this->maxFrameBytes);
+        $sink = $answer->options($this->endpoint->clientOptions());
+        $response = $answer->during(fn (): ResponseInterface => $this->endpoint->get($attachment, $this->pollPath, $query, ['timeout' => $timeout, ...$sink]));
+
+        // A client that does not write into the sink answers with a body of its own.
+        $body = $response->getBody();
+        if ($body->isSeekable()) {
+            $body->rewind();
+        }
+        $text = '';
+        while (! $body->eof()) {
+            $text .= $body->read(8192);
+            if (strlen($text) > $this->maxFrameBytes) {
+                throw new HumanPlusException(AnswerBuffer::TOO_LARGE);
+            }
+        }
+
+        return $text;
     }
 
     public function notify(SurfaceAttachment $attachment, array $frame): void

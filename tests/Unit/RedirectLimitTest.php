@@ -5,12 +5,11 @@ declare(strict_types=1);
 use Prism\HumanPlus\Transport\RelayEndpoint;
 
 /*
- * One definition of "redirects off", read the way Guzzle reads
- * `allow_redirects` (RedirectMiddleware::__invoke and guardMax): an empty
- * value, an empty array, or an array whose `max` is not a positive whole number
- * is off. A value that is neither `true` nor an array is one Guzzle refuses; it
- * is read as off here, never as permission. The hop limit is the caller's, and
- * never more than five.
+ * One definition of "redirects off", the same in prism-mcp and prism-browser.
+ * Any value that is neither `true` nor an array is off, and so is a `max` that
+ * is not a whole number of 1 or more, written as an integer or as digits, also
+ * where Guzzle 7 would follow. The hop limit is the caller's, and never more
+ * than five.
  */
 dataset('redirectsOff', [
     'false' => [false],

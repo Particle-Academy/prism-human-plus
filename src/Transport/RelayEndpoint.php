@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Prism\HumanPlus\Transport;
 
 use Closure;
-use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
 use GuzzleHttp\Exception\GuzzleException;
 use InvalidArgumentException;
@@ -14,9 +13,11 @@ use Prism\HumanPlus\Exceptions\AttachmentUnauthorized;
 use Prism\HumanPlus\Exceptions\HumanPlusException;
 use Prism\HumanPlus\Exceptions\SurfaceRevisionRejected;
 use Prism\HumanPlus\Exceptions\SurfaceUnavailable;
+use Prism\HumanPlus\Support\LockWindow;
 use Psr\Http\Message\ResponseInterface;
 use ReflectionClass;
 use Stringable;
+use Throwable;
 
 /**
  * The relay's address, its egress policy, and every check that stands between
@@ -48,14 +49,28 @@ final readonly class RelayEndpoint
     public const MAX_REDIRECTS = 5;
 
     /**
+     * What a relay URL never holds, because two readers of the URL can disagree about it: a control character, white
+     * space, a backslash, a query or fragment (also an empty one), or an @ before the path. The same in all three
+     * languages. A text that is not UTF-8 is refused too.
+     */
+    private const TWO_READINGS = '~[\x{00}-\x{20}\x{5C}?#\x{7F}-\x{A0}\x{1680}\x{2000}-\x{200D}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]|^[^/]*//[^/]*@~u';
+
+    private const TIMED_OUT = 'Fancy relay timed out before the correlated response arrived.';
+
+    /** curl's number for it, written out so that ext-curl is not required. */
+    private const CURLOPT_FOLLOWLOCATION = 52;
+
+    /**
      * @param  list<string>  $allowedRelayHosts
      * @param  list<int>  $allowedRelayPorts
      * @param  bool  $followRedirects  False turns relay redirects off for every
      *                                 request, whatever the client or the
      *                                 caller says. Use it when the injected
-     *                                 client is not Guzzle's `Client` (a
-     *                                 decorator, say), whose own redirect
-     *                                 setting cannot be read from here.
+     *                                 client is a decorator without a
+     *                                 getConfig() that tells its redirect
+     *                                 setting.
+     * @param  int  $maxAnswerBytes  How large the answer to a POST may be. It
+     *                               holds while the answer is read and unpacked.
      */
     public function __construct(
         private ClientInterface $http,
@@ -66,6 +81,7 @@ final readonly class RelayEndpoint
         private bool $allowUnverifiedEgress = false,
         private string $authMode = 'query',
         private bool $followRedirects = true,
+        private int $maxAnswerBytes = 262144,
     ) {}
 
     /**
@@ -82,20 +98,35 @@ final readonly class RelayEndpoint
         array $extra = [],
         bool $detach = false,
     ): ResponseInterface {
+        $this->assertLockHoldsRequest($attachment);
+        $deadline = self::deadline($this->timeoutSeconds);
+        $lockEnd = LockWindow::endOf($attachment->id);
+        // The lock is a START gate: a POST can begin a tool, so none begins once
+        // the lock has ended and another worker may be at the attachment. One
+        // that begins in time keeps its whole window, so a reply arriving within
+        // timeoutSeconds lands on this request even at or after the lock end —
+        // receiving a reply late is not sending late, and a client's own retry
+        // middleware is not provoked into delivering the frame a second time.
         $url = $this->url($attachment, $path, $extra);
+        self::assertLockHeld($attachment);
+        $timeout = $deadline === null ? $this->timeoutSeconds : self::timeLeft($deadline);
+        $answer = new AnswerBuffer($this->maxAnswerBytes);
         $options = [
+            ...$answer->options($this->clientOptions()),
             'http_errors' => false,
-            'timeout' => $this->timeoutSeconds,
             'headers' => $this->headers($attachment, $frame === null ? [] : ['Content-Type' => 'application/json']),
             ...$this->networkOptions(),
-            ...$this->redirectRule($url),
+            // A redirect sends the frame again from the top, so a hop must not
+            // begin unless a whole request still fits before the lock ends.
+            ...$this->redirectRule($url, [], self::earlier($deadline, $lockEnd === null ? null : $lockEnd - $this->timeoutSeconds)),
+            'timeout' => $timeout,
         ];
 
         if ($frame !== null) {
             $options['body'] = self::encode($frame);
         }
 
-        $response = $this->send('POST', $url, $options);
+        $response = $answer->during(fn (): ResponseInterface => $this->send('POST', $url, $options, $deadline));
         $this->assertLive($response, $detach);
 
         return $response;
@@ -113,22 +144,107 @@ final readonly class RelayEndpoint
      *                                         never widen them: whatever is
      *                                         followed stays same-origin.
      */
-    public function get(SurfaceAttachment $attachment, string $path, array $extra = [], array $options = []): ResponseInterface
+    public function get(SurfaceAttachment $attachment, string $path, array $extra = [], #[\SensitiveParameter] array $options = []): ResponseInterface
     {
+        $this->assertLockHoldsRequest($attachment);
+        $limit = $options['timeout'] ?? $this->timeoutSeconds;
+        if (is_numeric($limit) && (float) $limit < 0) {
+            // Time that has run out. 0 would mean no limit, and curl refuses a negative one together with the options after it.
+            throw new HumanPlusException(self::TIMED_OUT);
+        }
+        $deadline = self::deadline($limit);
+        $lockEnd = LockWindow::endOf($attachment->id);
         $url = $this->url($attachment, $path, $extra);
+        // Also a START gate: once the lock has ended, another worker may be at
+        // the attachment and reading its answers. A GET that began in time keeps
+        // its own limit, so its answer can still arrive after the lock end.
+        self::assertLockHeld($attachment);
+        $bounded = $deadline === null || empty($options['stream']) ? null : BoundedStream::clientFor($this->http, $deadline);
         $response = $this->send('GET', $url, [
             'http_errors' => false,
-            'timeout' => $this->timeoutSeconds,
             'headers' => $this->headers($attachment),
             ...$this->networkOptions(),
             ...$options,
             // After the caller's options, so a caller can turn redirects off
             // but never widen them.
-            ...$this->redirectRule($url, $options),
-        ]);
-        $this->assertLive($response);
+            ...$this->redirectRule($url, $options, self::earlier($deadline, $lockEnd)),
+            'timeout' => $deadline === null ? $limit : self::timeLeft($deadline),
+            ...$this->readTimeout($options, $deadline),
+        ], $deadline, $bounded);
+        try {
+            $this->assertLive($response);
+        } catch (Throwable $e) {
+            BoundedStream::end($response);
+            throw $e;
+        }
 
         return $response;
+    }
+
+    /**
+     * Refuse a request whose lock could never have held it. A lock window
+     * shorter than one request timeout is a configuration that cannot keep its
+     * promise — another worker may take the attachment while a request this long
+     * is still outstanding — so it is refused at the first request rather than
+     * quietly truncating every exchange. Raise lockSeconds to at least
+     * timeoutSeconds (plus the window's margin), or lower timeoutSeconds. There
+     * is no shared place the two are configured, so the check is made here,
+     * where the request timeout meets the lock the store wrote.
+     */
+    private function assertLockHoldsRequest(SurfaceAttachment $attachment): void
+    {
+        if ($this->timeoutSeconds > 0 && ! LockWindow::holds($attachment->id, $this->timeoutSeconds)) {
+            throw new HumanPlusException(sprintf(
+                'The Human+ lock on this attachment is shorter than the relay timeout of %d seconds, so a request could outlast it. Raise lockSeconds or lower timeoutSeconds. The request was not sent.',
+                $this->timeoutSeconds,
+            ));
+        }
+    }
+
+    /** Called when the address has been looked up, which can take long, and right before the request. */
+    private static function assertLockHeld(SurfaceAttachment $attachment): void
+    {
+        if (LockWindow::hasEnded($attachment->id)) {
+            throw new HumanPlusException(self::TIMED_OUT);
+        }
+    }
+
+    /** When a request with this limit has to be over, or null when it has none. A limit that is no number is left to the HTTP client. */
+    private static function deadline(mixed $limit): ?float
+    {
+        return is_numeric($limit) && (float) $limit > 0 ? microtime(true) + (float) $limit : null;
+    }
+
+    private static function earlier(?float $one, ?float $other): ?float
+    {
+        return $one === null || $other === null ? $one ?? $other : min($one, $other);
+    }
+
+    /** The seconds until then, never 0, which would mean no limit. When nothing is left, nothing is sent. */
+    private static function timeLeft(float $until): float
+    {
+        $left = $until - microtime(true);
+
+        return $left >= 0.01 ? $left : throw new HumanPlusException(self::TIMED_OUT);
+    }
+
+    /**
+     * How long a stream may stay silent: the time left, or the client's or the
+     * caller's own `read_timeout` when that is shorter. In whole seconds,
+     * because Guzzle 7 miscounts a fraction.
+     *
+     * @param  array<string, mixed>  $callerOptions
+     * @return array{}|array{read_timeout: mixed}
+     */
+    private function readTimeout(#[\SensitiveParameter] array $callerOptions, ?float $deadline): array
+    {
+        if ($deadline === null || empty($callerOptions['stream'])) {
+            return [];
+        }
+        $left = max(1, (int) ceil($deadline - microtime(true)));
+        $own = ($callerOptions + $this->clientOptions())['read_timeout'] ?? null;
+
+        return ['read_timeout' => is_numeric($own) && (float) $own > 0 && (float) $own < $left ? $own : $left];
     }
 
     /**
@@ -141,12 +257,20 @@ final readonly class RelayEndpoint
      *
      * @param  array<string, mixed>  $options
      */
-    private function send(string $method, string $url, array $options): ResponseInterface
+    private function send(string $method, #[\SensitiveParameter] string $url, #[\SensitiveParameter] array $options, ?float $until, ?ClientInterface $bounded = null): ResponseInterface
     {
         try {
-            return $this->http->request($method, $url, $options);
+            /** @throws GuzzleException|InvalidArgumentException|HumanPlusException the last from the redirect check */
+            return ($bounded ?? $this->http)->request($method, $url, $options);
         } catch (GuzzleException|InvalidArgumentException $e) {
+            // curl counts in whole milliseconds, so it can end a little early.
+            if ($until !== null && microtime(true) >= $until - 0.01) {
+                throw new HumanPlusException(self::TIMED_OUT);
+            }
             throw new HumanPlusException(sprintf('Fancy relay request failed (%s).', (new ReflectionClass($e))->getShortName()));
+        } catch (HumanPlusException $e) {
+            // A refused redirect is raised inside Guzzle, whose trace holds the URL. A subclass is the application's own.
+            throw $e::class === HumanPlusException::class ? new HumanPlusException($e->getMessage()) : $e;
         }
     }
 
@@ -167,14 +291,16 @@ final readonly class RelayEndpoint
      */
     public function base(SurfaceAttachment $attachment): string
     {
-        $url = rtrim($attachment->invitation->relayBaseUrl, '/');
+        $given = $attachment->invitation->relayBaseUrl;
+        $url = rtrim($given, '/');
         if ($this->egressProxy === null && ! $this->allowUnverifiedEgress) {
             throw new AttachmentUnauthorized('Human+ relay transport requires a trusted egress proxy; explicitly opt into unverified egress only for isolated local dogfooding.');
         }
         $scheme = parse_url($url, PHP_URL_SCHEME);
         $host = strtolower((string) parse_url($url, PHP_URL_HOST));
         $insecureLoopback = $this->allowUnverifiedEgress && $scheme === 'http' && in_array($host, ['127.0.0.1', '::1', 'localhost'], true);
-        if (($scheme !== 'https' && ! $insecureLoopback)
+        if (preg_match(self::TWO_READINGS, $given) !== 0
+            || ($scheme !== 'https' && ! $insecureLoopback)
             || parse_url($url, PHP_URL_USER) !== null
             || parse_url($url, PHP_URL_PASS) !== null
             || parse_url($url, PHP_URL_QUERY) !== null
@@ -184,7 +310,7 @@ final readonly class RelayEndpoint
         if (! in_array($host, array_map(strtolower(...), $this->allowedRelayHosts), true)) {
             throw new AttachmentUnauthorized(sprintf('Relay host [%s] is not declared by local Human+ policy.', $host));
         }
-        $port = parse_url($url, PHP_URL_PORT) ?? 443;
+        $port = parse_url($url, PHP_URL_PORT) ?? ($scheme === 'http' ? 80 : 443);
         if (! is_int($port) || ! in_array($port, $this->allowedRelayPorts, true)) {
             throw new AttachmentUnauthorized(sprintf('Relay port [%s] is not declared by local Human+ policy.', (string) $port));
         }
@@ -214,8 +340,23 @@ final readonly class RelayEndpoint
         }
 
         return $this->authMode === 'bearer'
-            ? ['Authorization' => 'Bearer '.$attachment->invitation->token, ...$extra]
+            ? ['Authorization' => $this->bearer($attachment), ...$extra]
             : $extra;
+    }
+
+    /**
+     * Refused here, before any request: the HTTP client's own error would show
+     * the token, and cURL would send what follows a line break as a header line
+     * of its own.
+     */
+    private function bearer(SurfaceAttachment $attachment): string
+    {
+        $token = $attachment->invitation->token;
+        if (preg_match('/[\x00-\x08\x0a-\x1f\x7f]/', $token) === 1) {
+            throw new HumanPlusException('The Human+ relay token holds a character that cannot stand in a header, such as a line break, so nothing was sent.');
+        }
+
+        return 'Bearer '.$token;
     }
 
     /**
@@ -226,7 +367,7 @@ final readonly class RelayEndpoint
     public function curlAuthHeaders(SurfaceAttachment $attachment): array
     {
         return $this->authMode === 'bearer'
-            ? ['Authorization: Bearer '.$attachment->invitation->token]
+            ? ['Authorization: '.$this->bearer($attachment)]
             : [];
     }
 
@@ -234,47 +375,111 @@ final readonly class RelayEndpoint
      * The redirect option for one request. The setting in force is the
      * caller's `allow_redirects` when it passes one (a per-request option
      * replaces the client's, as in Guzzle), otherwise the injected client's own
-     * default. A client other than Guzzle's `Client` cannot be read, so its
-     * setting is taken as Guzzle's default unless this endpoint was built with
-     * `followRedirects: false`.
+     * default. A client whose setting cannot be read is taken to have Guzzle's
+     * default, unless this endpoint was built with `followRedirects: false`.
      *
      * Off is sent as an explicit `false`, so it stays off whatever the client's
      * defaults are; on is {@see redirectOptions()} with the hop limit asked
-     * for, never more than five.
+     * for, never more than five, and the setting's own `strict` and
+     * `on_redirect`.
      *
      * @param  array<string, mixed>  $callerOptions
-     * @return array{allow_redirects: false|array{max: int, on_redirect: Closure}}
+     * @return array{allow_redirects: false|array{max: int, strict: bool, on_redirect: Closure}}
      */
-    private function redirectRule(string $url, array $callerOptions = []): array
+    private function redirectRule(#[\SensitiveParameter] string $url, #[\SensitiveParameter] array $callerOptions, ?float $lastStart): array
     {
+        // The caller's options over the client's own, as Guzzle merges them.
+        $options = $callerOptions + $this->clientOptions();
+        $refused = self::followedByHandler($options, ClientInterface::MAJOR_VERSION);
+        if ($refused !== null) {
+            throw new HumanPlusException("The HTTP client is set to follow redirects by itself, with the option {$refused}. Remove that option and use `allow_redirects` instead. The request was not sent.");
+        }
         if (! $this->followRedirects) {
             return ['allow_redirects' => false];
         }
-        if (array_key_exists('allow_redirects', $callerOptions)) {
-            $setting = $callerOptions['allow_redirects'];
-        } else {
-            // getConfig() is on Guzzle's Client in every supported major, but
-            // not on ClientInterface in all of them.
-            $config = $this->http instanceof Client ? $this->http->getConfig() : [];
-            $setting = array_key_exists('allow_redirects', $config) ? $config['allow_redirects'] : true;
-        }
+        $setting = array_key_exists('allow_redirects', $options) ? $options['allow_redirects'] : true;
         $limit = self::redirectLimit($setting);
 
-        return $limit === null ? ['allow_redirects' => false] : $this->redirectOptions($url, $limit);
+        if ($limit === null) {
+            return ['allow_redirects' => false];
+        }
+        $hook = is_array($setting) ? $setting['on_redirect'] ?? null : null;
+
+        return $this->redirectOptions($url, $limit, is_array($setting) && ! empty($setting['strict']), static function (mixed ...$arguments) use ($hook, $lastStart): void {
+            if ($lastStart !== null && microtime(true) >= $lastStart) {
+                throw new HumanPlusException(self::TIMED_OUT);
+            }
+            if (is_callable($hook)) {
+                $hook(...$arguments);
+            }
+        });
     }
 
     /**
-     * How many redirects an `allow_redirects` value permits, or null for off.
+     * The injected client's own options, or none when it does not tell. A client
+     * that wraps another may tell its own and not the inner one's.
+     * getConfig() is not on ClientInterface in every supported major, and a
+     * decorator may leave it out, refuse it or answer anything.
      *
-     * Read as Guzzle reads it (RedirectMiddleware): an empty value, an empty
-     * array, or an array whose `max` is empty is off; `true` and an array
-     * without `max` mean Guzzle's default of five. Stricter than Guzzle where
-     * Guzzle would throw or misbehave: any other non-array value, and a `max`
-     * that is not a positive whole number (an int, or a string of digits), are
-     * off rather than permission. The result is never more than five.
+     * @internal
      *
-     * The same rule, with the same tests, is kept in prism-mcp and
-     * prism-browser.
+     * @return array<array-key, mixed>
+     */
+    public function clientOptions(): array
+    {
+        try {
+            $config = self::configOf($this->http);
+        } catch (Throwable) {
+            $config = null;
+        }
+
+        return is_array($config) ? $config : [];
+    }
+
+    /** An `object`, not a ClientInterface: whether that interface has getConfig() depends on the installed Guzzle. */
+    private static function configOf(object $client): mixed
+    {
+        return is_callable([$client, 'getConfig']) ? $client->getConfig() : null;
+    }
+
+    /**
+     * The option that has curl or PHP's stream wrapper follow redirects by
+     * itself, or null when none does. Neither the address nor the number of
+     * hops could be checked then, also when `allow_redirects` is off.
+     *
+     * Only what the options say: one that a middleware sets later is not in
+     * them. Which handler will send is not known here, so either option counts.
+     * Guzzle 8 refuses both options itself.
+     *
+     * @internal
+     *
+     * @param  array<array-key, mixed>  $options  the request's options over the client's
+     * @param  int  $guzzle  the installed major version
+     */
+    public static function followedByHandler(array $options, int $guzzle): ?string
+    {
+        if ($guzzle >= 8) {
+            return null;
+        }
+        $curl = $options['curl'] ?? null;
+        if (is_array($curl) && (bool) ($curl[self::CURLOPT_FOLLOWLOCATION] ?? false)) {
+            return 'CURLOPT_FOLLOWLOCATION';
+        }
+        $context = $options['stream_context'] ?? null;
+        $http = is_array($context) ? ($context['http'] ?? null) : null;
+
+        return is_array($http) && (bool) ($http['follow_location'] ?? false) ? 'stream_context.http.follow_location' : null;
+    }
+
+    /**
+     * How many hops an `allow_redirects` setting allows, or null when it
+     * allows none. The same rule as in prism-mcp and prism-browser.
+     *
+     * `true` is the default of five; any other value that is not an array is
+     * off; an empty array is off; an array without `max` takes the default. A
+     * `max` counts when it is a whole number of 1 or more, written as an integer
+     * or as digits, and is off otherwise, also where Guzzle 7 would follow
+     * (`true`, a text, a fraction such as 2.5). The result is never above five.
      *
      * @internal
      */
@@ -303,32 +508,38 @@ final readonly class RelayEndpoint
     /**
      * Redirects are followed only while the scheme, host and effective port
      * stay those of the URL that was checked. Anything else is refused before
-     * the next request is built, so it never reaches the other server and the
+     * the next request is sent, so it never reaches the other server and the
      * relay policy above is never bypassed by a redirect. Passed per request so
      * it holds whatever client was injected.
      *
      * Every hop is compared with the checked URL rather than the previous hop,
-     * which is the same answer when each hop must match.
+     * which is the same answer when each hop must match. `$hook` is the
+     * application's own `on_redirect`; it is called only for a hop that is
+     * about to be followed.
      *
-     * @return array{allow_redirects: array{max: int, on_redirect: Closure}}
+     * @return array{allow_redirects: array{max: int, strict: bool, on_redirect: Closure}}
      */
-    public function redirectOptions(string $url, int $max = self::MAX_REDIRECTS): array
+    public function redirectOptions(string $url, int $max = self::MAX_REDIRECTS, bool $strict = false, ?callable $hook = null): array
     {
         $origin = self::origin($url);
 
         return ['allow_redirects' => [
             'max' => max(1, min($max, self::MAX_REDIRECTS)),
-            'on_redirect' => static function (mixed $request, mixed $response, Stringable $next) use ($origin): void {
+            'strict' => $strict,
+            'on_redirect' => static function (mixed $request, mixed $response, Stringable $next) use ($origin, $hook): void {
                 if ($origin === null || self::origin((string) $next) !== $origin) {
                     throw new HumanPlusException('Fancy relay redirected to a different origin; the redirect was not followed.');
+                }
+                if ($hook !== null) {
+                    $hook($request, $response, $next);
                 }
             },
         ]];
     }
 
     /**
-     * `scheme://host:port`, with the port made explicit, or null for anything
-     * that is not an absolute http(s) URL.
+     * `scheme://host:port`, with the port made explicit, or null when one of the
+     * three is not known.
      */
     public static function origin(string $url): ?string
     {

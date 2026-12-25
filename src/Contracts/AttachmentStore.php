@@ -14,6 +14,11 @@ interface AttachmentStore
     public function put(SurfaceAttachment $attachment, ?int $expectedGeneration = null): void;
 
     /**
+     * Runs the callback while no other worker holds this attachment. The lock
+     * has to last until the callback ends: with a transport's `timeoutSeconds`
+     * above 0, allow at least 8 times that value plus 15 seconds. With 0 no
+     * lock is long enough.
+     *
      * @template T
      *
      * @param  Closure(): T  $callback

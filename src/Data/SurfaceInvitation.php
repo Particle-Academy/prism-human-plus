@@ -8,10 +8,13 @@ use InvalidArgumentException;
 
 final readonly class SurfaceInvitation
 {
+    /** Without white space around it: a token read from a file often ends in a line break. */
+    public string $token;
+
     public function __construct(
         public string $relayBaseUrl,
         public string $sessionId,
-        public string $token,
+        #[\SensitiveParameter] string $token,
         public string $surfaceId,
         public string $application,
         public bool $allowInsecureLoopback = false,
@@ -22,11 +25,12 @@ final readonly class SurfaceInvitation
         if (($scheme !== 'https' && ! $local) || ! is_string($host) || $host === '') {
             throw new InvalidArgumentException('A Human+ invitation requires an absolute HTTPS relay URL.');
         }
-        if (! preg_match('/^[A-Za-z0-9_-]{4,64}$/', $sessionId)) {
+        if (! preg_match('/^[A-Za-z0-9_-]{4,64}\z/', $sessionId)) {
             throw new InvalidArgumentException('Human+ relay session id is malformed.');
         }
-        if (strlen($token) < 16) {
-            throw new InvalidArgumentException('Human+ relay token is too short.');
+        $this->token = trim($token, " \t\r\n");
+        if (strlen($this->token) < 16) {
+            throw new InvalidArgumentException('Human+ relay token is too short: it needs 16 characters without the white space around it.');
         }
     }
 }

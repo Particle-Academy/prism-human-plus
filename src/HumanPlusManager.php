@@ -65,7 +65,7 @@ final class HumanPlusManager
          */
         private readonly bool $requireRevision = false,
     ) {
-        $this->client = new LegacyMcpClient($transport);
+        $this->client = new LegacyMcpClient($transport, $guard);
     }
 
     /**

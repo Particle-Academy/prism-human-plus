@@ -101,6 +101,19 @@ it('does not follow a relay redirect to another host and port', function (string
     'native inbox, query, 307' => ['native', 'exchange', '/inbox', 307, 'query'],
 ]);
 
+it('adds no header line for a line break in the token', function (string $kind, string $break): void {
+    $attachment = new SurfaceAttachment(
+        'surface_1', 'session:one',
+        new SurfaceInvitation($this->relay->origin().'/relay', 'demo_001', RELAY_REDIRECT_TOKEN.$break.'X-Added: 1', 'sheet:one', 'Demo', allowInsecureLoopback: true),
+        new Participant('agent:one', 'One', '#000000'), 'php_worker_1',
+    );
+
+    [$failure] = relayFailure(fn () => redirectRelayTransport($kind, $this->relay, 'bearer')->exchange($attachment, ['jsonrpc' => '2.0', 'id' => 7, 'method' => 'tools/list']));
+
+    expect($this->relay->requests())->toBe([])
+        ->and($failure?->getMessage())->toContain('cannot stand in a header')->not->toContain(RELAY_REDIRECT_TOKEN);
+})->with(['native', 'sse', 'long-poll'])->with(['a line feed' => "\n", 'a carriage return and a line feed' => "\r\n"]);
+
 it('does not follow a relay redirect to the same host on another port', function (): void {
     $other = RedirectLoopback::start('127.0.0.1');
 

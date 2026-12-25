@@ -7,6 +7,7 @@ namespace Prism\HumanPlus\Exceptions;
 use Prism\HumanPlus\Contracts\HasErrorCode;
 use Prism\HumanPlus\Enums\ConflictDetection;
 use Prism\HumanPlus\HumanPlusManager;
+use Prism\HumanPlus\Security\ResultGuard;
 
 /**
  * This surface does not mint revisions, so a lost update cannot be detected —
@@ -64,14 +65,16 @@ final class ConflictDetectionUnavailable extends HumanPlusException implements H
     public static function forSurface(string $surface, string $tool): self
     {
         return new self(
-            "The surface [{$surface}] has answered at least one call and has never supplied a revision marker, so "
+            'This surface has answered at least one call and has never supplied a revision marker, so '
             ."`{$tool}` was refused.\n\n"
             .'Without a revision there is nothing to pin a write to: a person editing this surface at the same time '
             .'would have their change overwritten, and neither they nor you would be told. This host is configured '
             ."with `requireRevision: true`, which turns that silence into this refusal.\n\n"
             .'To allow it, either have the surface mint a revision on its results and reject a stale one, or set '
             .'`requireRevision: false` and accept that concurrent edits can be lost. The second is a real choice for '
-            .'a single-writer surface and a bad one for a shared canvas.'
+            ."a single-writer surface and a bad one for a shared canvas.\n\nThe id of the surface:\n"
+            // The id is text from outside, and this message can reach the model.
+            .(new ResultGuard(0))->guard($surface, $tool, $surface)
         );
     }
 }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Prism\HumanPlus\Exceptions;
 
 use Prism\HumanPlus\Data\SurfaceRevision;
+use Throwable;
 
 /**
  * The surface moved between the agent's read and its write.
@@ -39,9 +40,18 @@ use Prism\HumanPlus\Data\SurfaceRevision;
  * and the useful next move — re-read, then decide — has to be legible from the
  * text alone. The stable `code()` is there so a host can branch without
  * matching prose.
+ *
+ * The surface's marker is not in that text: the surface wrote it, and the model
+ * has no use for it. The application reads it from `$revision`.
  */
 final class SurfaceChangedUnderYou extends HumanPlusException
 {
+    /** @param SurfaceRevision|null $revision the marker the refused call was pinned to, for the application */
+    public function __construct(string $message = '', int $code = 0, ?Throwable $previous = null, public readonly ?SurfaceRevision $revision = null)
+    {
+        parent::__construct($message, $code, $previous);
+    }
+
     public function code(): string
     {
         return 'surface_changed_under_you';
@@ -50,7 +60,7 @@ final class SurfaceChangedUnderYou extends HumanPlusException
     public static function while(string $tool, ?SurfaceRevision $sent): self
     {
         $seen = $sent instanceof SurfaceRevision
-            ? "You were working from the surface as it looked at revision {$sent->token}, observed when you called `{$sent->observedFrom}`."
+            ? "You were working from the surface as it looked when you called `{$sent->observedFrom}`."
             : 'You were working from a surface state whose revision was never recorded.';
 
         return new self(
@@ -60,7 +70,8 @@ final class SurfaceChangedUnderYou extends HumanPlusException
             .'Nothing was written and nothing was lost. Read the surface again before deciding what to do: the '
             .'change may already have done what you intended, may conflict with it, or may be unrelated. Do not '
             ."simply repeat `{$tool}` with the same arguments — that is how the other change gets overwritten, "
-            .'which is the outcome this refusal exists to prevent.'
+            .'which is the outcome this refusal exists to prevent.',
+            revision: $sent,
         );
     }
 }

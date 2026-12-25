@@ -19,13 +19,15 @@ use Prism\HumanPlus\Enums\ChangeKind;
  * `label` carries the surface's own word for the thing — a component kind, a
  * title — because "screen_7 moved" reads worse than "chart screen_7 moved" and
  * the surface is the only one who knows which word to use. It is untrusted text
- * from a running application and is guarded on the way out like every other
- * string a surface returns.
+ * from a running application, and HumanPlusManager::changesSince() frames it.
+ *
+ * `handle` is untrusted text too and is NOT framed, because the application
+ * needs it as it is. Frame it as data before a model reads it.
  */
 final readonly class SurfaceChange
 {
     public function __construct(
-        /** The surface's own id for the thing that changed. Never parsed here. */
+        /** The surface's own id for the thing that changed. Untrusted text, neither parsed nor framed here. */
         public string $handle,
         public ChangeKind $kind,
         public ChangeActor $actor,

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-it('checks both native HTTP legs before returning a correlated reply', function (int $postStatus, int $getStatus, bool $correlated, string $expected, bool $earlyFrame = false): void {
+it('checks both native HTTP legs before returning a correlated reply', function (int $postStatus, int $getStatus, bool $correlated, string $expected, bool $earlyFrame = false, int|string $requestId = 'probe'): void {
     $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
     expect($server)->toBeResource();
     stream_set_blocking($server, false);
@@ -11,9 +11,11 @@ it('checks both native HTTP legs before returning a correlated reply', function 
     // would park the fixture server until the child timed out.
     $stdoutFile = tempnam(sys_get_temp_dir(), 'human-native-out-');
     $stderrFile = tempnam(sys_get_temp_dir(), 'human-native-err-');
-    $process = proc_open([PHP_BINARY, __DIR__.'/../fixtures/native-relay-client.php', $origin], [0 => ['pipe', 'r'], 1 => ['file', $stdoutFile, 'w'], 2 => ['file', $stderrFile, 'w']], $pipes, dirname(__DIR__, 2));
+    // Older dependencies print deprecation notices on newer PHP; the child's output must be its JSON alone.
+    $process = proc_open([PHP_BINARY, '-d', 'error_reporting='.(E_ALL & ~E_DEPRECATED), __DIR__.'/../fixtures/native-relay-client.php', $origin, (string) $requestId], [0 => ['pipe', 'r'], 1 => ['file', $stdoutFile, 'w'], 2 => ['file', $stderrFile, 'w']], $pipes, dirname(__DIR__, 2));
     expect($process)->toBeResource();
     fclose($pipes[0]);
+    $echo = json_encode($requestId);
     $clients = [];
     $accepted = 0;
     $bytes = 0;
@@ -68,7 +70,7 @@ it('checks both native HTTP legs before returning a correlated reply', function 
                     }
                     $counts['post']++;
                     if ($earlyFrame && $correlated && is_resource($get)) {
-                        fwrite($get, "data: {\"jsonrpc\":\"2.0\",\"id\":\"probe\",\"result\":{\"fixture\":true}}\n\n");
+                        fwrite($get, "data: {\"jsonrpc\":\"2.0\",\"id\":{$echo},\"result\":{\"fixture\":true}}\n\n");
                         fclose($get);
                         $get = null;
                         // Force the client to observe a reply before POST has an HTTP status.
@@ -80,7 +82,7 @@ it('checks both native HTTP legs before returning a correlated reply', function 
                     unset($clients[$id], $buffers[$id]);
                     if (is_resource($get)) {
                         if ($correlated) {
-                            fwrite($get, "data: {\"jsonrpc\":\"2.0\",\"id\":\"probe\",\"result\":{\"fixture\":true}}\n\n");
+                            fwrite($get, "data: {\"jsonrpc\":\"2.0\",\"id\":{$echo},\"result\":{\"fixture\":true}}\n\n");
                         }
                         fclose($get);
                         $get = null;
@@ -120,4 +122,5 @@ it('checks both native HTTP legs before returning a correlated reply', function 
     'post unauthorized with gone get' => [401, 410, false, 'AttachmentUnauthorized'],
     'early frame before successful post' => [200, 200, true, 'returned', true],
     'early frame before conflicting post' => [409, 200, true, 'SurfaceRevisionRejected', true],
+    'the largest request id' => [200, 200, true, 'returned', false, 2_147_483_647],
 ]);

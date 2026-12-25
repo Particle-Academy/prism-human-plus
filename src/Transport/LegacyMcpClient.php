@@ -10,15 +10,16 @@ use Prism\HumanPlus\Data\SurfaceRevision;
 use Prism\HumanPlus\Data\ToolDefinition;
 use Prism\HumanPlus\Exceptions\HumanPlusException;
 use Prism\HumanPlus\Exceptions\SurfaceRevisionRejected;
+use Prism\HumanPlus\Exceptions\UnsupportedMcpRevision;
+use Prism\HumanPlus\Security\ResultGuard;
 
+/** Does not check TrustPolicy; use HumanPlusManager. */
 final class LegacyMcpClient
 {
-    private int $nextId = 1;
-
     /** @var array<string, true> */
     private array $initialized = [];
 
-    public function __construct(private readonly RelayTransport $transport) {}
+    public function __construct(private readonly RelayTransport $transport, private readonly ResultGuard $guard = new ResultGuard) {}
 
     public function initialize(SurfaceAttachment $attachment): void
     {
@@ -29,11 +30,11 @@ final class LegacyMcpClient
         $response = $this->request($attachment, 'initialize', [
             'protocolVersion' => '2025-06-18',
             'capabilities' => (object) [],
-            'clientInfo' => ['name' => 'prism-human-plus', 'version' => '0.6.0'],
+            'clientInfo' => ['name' => 'prism-human-plus', 'version' => '0.6.1'],
         ]);
         $version = $response['protocolVersion'] ?? null;
         if ($version !== '2025-06-18') {
-            throw new HumanPlusException(sprintf('Fancy surface negotiated unsupported MCP revision [%s].', is_scalar($version) ? (string) $version : 'missing'));
+            throw new UnsupportedMcpRevision(is_scalar($version) ? (string) $version : null);
         }
         $this->transport->notify($attachment, ['jsonrpc' => '2.0', 'method' => 'notifications/initialized']);
         $this->initialized[$key] = true;
@@ -60,7 +61,8 @@ final class LegacyMcpClient
     {
         $this->initialize($attachment);
 
-        $params = ['name' => $name, 'arguments' => $arguments];
+        // An empty array would be written as a list, and MCP wants an object.
+        $params = ['name' => $name, 'arguments' => $arguments === [] ? (object) [] : $arguments];
 
         // PINNED ON EVERY CALL, not only on the ones that look like writes.
         //
@@ -123,7 +125,9 @@ final class LegacyMcpClient
      */
     private function request(SurfaceAttachment $attachment, string $method, array $params = []): array
     {
-        $id = $this->nextId++;
+        // Random, because workers share one client id and a counter would start alike in each. At most
+        // 2^31 - 1, so a reader with 32-bit integers keeps it exact.
+        $id = random_int(1, 2_147_483_647);
         $frame = ['jsonrpc' => '2.0', 'id' => $id, 'method' => $method];
         if ($params !== []) {
             $frame['params'] = $params;
@@ -142,15 +146,16 @@ final class LegacyMcpClient
             // The surface's own reason used to be DISCARDED here, so a
             // misconfigured tool, a refused argument and an internal error were
             // one indistinguishable sentence. The reason is the only part that
-            // tells anyone what to do about it.
+            // tells anyone what to do about it. The surface chose those words
+            // and a model may read them, so they are framed like a result.
             $code = $error['code'] ?? null;
             $message = $error['message'] ?? null;
 
-            throw new HumanPlusException(sprintf(
+            throw new HumanPlusException($this->guard->guard($attachment->invitation->surfaceId, is_string($params['name'] ?? null) ? $params['name'] : $method, sprintf(
                 'Fancy surface returned a JSON-RPC error%s%s.',
                 is_scalar($code) ? ' ['.$code.']' : '',
                 is_string($message) && trim($message) !== '' ? ': '.$message : '',
-            ));
+            )));
         }
         $result = $response['result'] ?? null;
         if (! is_array($result)) {

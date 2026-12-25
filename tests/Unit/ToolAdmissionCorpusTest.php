@@ -89,7 +89,7 @@ function admitFromCorpus(array $case): array
 }
 
 it('is the whole suite, not a subset someone trimmed to green', function (): void {
-    expect(toolAdmissionCorpus())->toHaveCount(45);
+    expect(toolAdmissionCorpus())->toHaveCount(100);
 });
 
 it('still decides each case the way the corpus recorded', function (array $case): void {
@@ -142,11 +142,13 @@ it('reserves a confirm name whatever INVISIBLE character trails it', function ()
     }
 });
 
-it('still admits the names that merely LOOK like a reserved verb', function (): void {
+it('still admits a longer word that holds deny', function (): void {
     // The other half of a reservation, and the half a fix like this can break.
     // Normalising only ever reserves MORE names, so these are what proves it did
-    // not over-reach: `confirmation_status` and `preconfirm` stay callable.
-    foreach (['adm-0009', 'adm-0010'] as $id) {
+    // not over-reach: `denylist` and `APIDenylist` stay callable. A name that
+    // holds `confirm`, `accept` or `approve` needs its exact name in the allowlist
+    // (adm-0009, adm-0069, adm-0070).
+    foreach (['adm-0044', 'adm-0067'] as $id) {
         $case = collect(toolAdmissionCorpus())->firstWhere('id', $id);
 
         expect(admitFromCorpus($case)['admitted'])->toBeTrue($id)
