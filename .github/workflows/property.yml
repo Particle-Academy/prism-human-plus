@@ -1,0 +1,70 @@
+name: Property check
+
+# Checks the release commit named below, and nothing else. This branch is that commit plus
+# this file and property/. It is never merged or tagged.
+on:
+  push:
+    branches: ['check-0.6.1']
+
+permissions:
+  contents: read
+
+jobs:
+  property:
+    name: Property check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RELEASE: b2eee4266ad0d97e367d60dad352af6d7fd2d3d5
+      TREE: 30a6960824bd49de115d9c77aac1485b9f63b053
+      SEED: 20261225
+      SIZE: 20000
+    steps:
+      - name: The release commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: b2eee4266ad0d97e367d60dad352af6d7fd2d3d5
+          path: release
+          persist-credentials: false
+
+      - name: This branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: check
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: The release commit is the named one, and this branch adds two files to it
+        run: |
+          set -eu
+          commit="$(git -C release rev-parse HEAD)"
+          tree="$(git -C release rev-parse 'HEAD^{tree}')"
+          parent="$(git -C check rev-parse HEAD^)"
+          added="$(git -C check diff --name-status --no-renames HEAD^ HEAD)"
+          expected="$(printf 'A\t.github/workflows/property.yml\nA\tproperty/run.php')"
+          echo "Release commit: $commit, tree $tree"
+          [ "$commit" = "$RELEASE" ] || { echo "::error::Not the named release commit."; exit 1; }
+          [ "$tree" = "$TREE" ] || { echo "::error::Not the named tree."; exit 1; }
+          [ "$parent" = "$RELEASE" ] || { echo "::error::This branch does not stand on the release commit."; exit 1; }
+          [ "$added" = "$expected" ] || { echo "::error::This branch changes more than its two files."; exit 1; }
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+          extensions: dom, curl, fileinfo, json, mbstring
+          coverage: none
+
+      - name: Install the package
+        working-directory: release
+        run: composer update --prefer-dist --no-interaction
+
+      - name: The files of the release commit are unchanged
+        run: git -C release diff --exit-code --stat HEAD
+
+      # An error that is no result can hold a made-up case, so its text stays in the runner's folder.
+      - name: Seed, number of cases, pass or fail
+        run: |
+          php check/property/run.php release "$SEED" "$SIZE" 2> "$RUNNER_TEMP/property.txt" || {
+            echo "::error::Not every property passed, or the run ended with an error."
+            exit 1
+          }
