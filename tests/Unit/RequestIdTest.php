@@ -97,7 +97,13 @@ it('gives a call its own answer when the answer to an earlier worker\'s call arr
     $relay = new SharedRelay;
     $relay->onFirstCall = fn (): bool => true;
 
-    expect(fn () => $relay->client()->call(relayAttachment(), 'first', []))->toThrow(HumanPlusException::class, 'before the exchange timed out');
+    // The wait before the last poll can end a few milliseconds early. Then that poll finds the time over, and says so in its own words.
+    expect(fn () => $relay->client()->call(relayAttachment(), 'first', []))->toThrow(function (HumanPlusException $error): void {
+        expect($error->getMessage())->toBeIn([
+            'Fancy relay did not deliver the correlated response before the exchange timed out.',
+            'Fancy relay timed out before the correlated response arrived.',
+        ]);
+    });
 
     // The next process, with the same attachment. The answer to "first" now arrives before its own.
     $relay->answers = [];

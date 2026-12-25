@@ -50,7 +50,8 @@ function exchangeThroughProxy(string $scheme, string $path, ?string $variable, b
             $environment["{$scheme}_proxy"] = 'http://127.0.0.1:'.$proxyPort;
         }
         // The native path has no option for a certificate; curl takes it from PHP's settings, `openssl.cafile` before `curl.cainfo`.
-        $trust = $certificate === [] ? [] : ['-d', 'openssl.cafile='.$certificate[0], '-d', 'curl.cainfo='.$certificate[0]];
+        // In quotes, because PHP reads a `~` in a bare value as an operator, and a short Windows name (`RUNNER~1`) has one.
+        $trust = $certificate === [] ? [] : ['-d', 'openssl.cafile="'.$certificate[0].'"', '-d', 'curl.cainfo="'.$certificate[0].'"'];
         $client = proc_open([PHP_BINARY, ...$quiet, ...$trust, __DIR__.'/../fixtures/egress-client.php', $origin, $configured ? $proxyPort : 'none', $path, ...$certificate], $files('client'), $pipes, null, $environment);
         $until = microtime(true) + 15;
         while (proc_get_status($client)['running'] && microtime(true) < $until) {
