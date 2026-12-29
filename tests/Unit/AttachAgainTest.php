@@ -133,7 +133,7 @@ it('runs a tool that waited for approval once when it is approved again, and nev
     expect($this->relay->ran)->toBe([]);
 
     $ask([$before], $approved);
-    expect($this->relay->ran)->toBe([])->and($lastRequest())->toContain('Attach the surface again.');
+    expect($this->relay->ran)->toBe([])->and($lastRequest())->toContain('the tool failed and gave no result');
 
     $again = $this->manager->attach('session:one', newInvitation(), new Participant('agent:prism', 'Prism', '#7c3aed'));
     $tools = (new HumanPlusToolset($this->manager))->forAttachment('session:one', $again->id, ['sheet_write']);

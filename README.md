@@ -96,7 +96,7 @@ says that the message is meant for it. Of this package these are:
 | `ToolNotOffered` | The tool is not trusted, or the surface no longer offers it. | No |
 | `AttachmentEnded` | The attachment is detached, unauthorized, or its surface is gone. | No |
 | `SurfaceChangedUnderYou` | The surface refused the call because it has changed. | No |
-| `ArgumentsRefused` | The surface refused the arguments (JSON-RPC error -32602). | No |
+| `ArgumentsRefused` | The surface refused the arguments (JSON-RPC error -32602). | No, if the surface keeps to the protocol |
 | `SurfaceToolFailed` | The tool of the surface answered with an error of its own (`isError`). | Yes, perhaps in part |
 | `ResultTooLarge` | The answer is over the byte limit. | Yes |
 | `SurfaceUnavailable` | The relay answers that the surface is gone. | It may have |
