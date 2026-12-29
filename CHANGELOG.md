@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.0
+
+- **Behaviour change:** Prism 0.157 or a later 0.x is required. Update both together with `composer update particle-academy/prism particle-academy/prism-human-plus -W`.
+- **Behaviour change:** when a call fails, the model reads the message only if it is meant for it: a tool that is not offered, an attachment that has ended, a surface that is gone or has changed, arguments the surface refused, an error result of the surface's tool, and a result over the byte limit. For every other failure the model reads a fixed text, and the exception goes to your application's exception handler. The README lists the classes.
+- **Behaviour change:** of the JSON-RPC errors a surface can answer to a tool call, the model reads only -32602, refused arguments. If your surface tells the model something with another code, send it as a result with `isError` instead. An error that says the revision is stale works as before.
+- When a result is over the byte limit, the message now says that the call has already run and should not be repeated. Before, the model could take it for a call that did not run.
+- When the text of a JSON-RPC error is over the byte limit, the message now says so, instead of speaking of a result.
+- New exceptions: `ToolNotOffered` and `ResultTooLarge`, both a `ToolRefused`, and `AttachmentEnded`, `SurfaceToolFailed` and `ArgumentsRefused`, each a `HumanPlusException`. Code that catches the old classes still works. Code that compares the class name exactly has to know the new ones. `ToolRefused` is no longer final.
+- If you wrote a relay transport of your own that throws `SurfaceUnavailable`, the model reads its message. Write that text yourself, and never put the message of another error in it.
+
 ## 0.6.1
 
 - **Behaviour change:** a tool is reserved for the human also when `confirm`, `reject`, `accept`, `approve` or `deny` is a word of its name behind an acronym or next to a digit, as in `UIConfirm` or `confirm2`. When the verb stands alone between separators and digits, its capitals don't matter, as in `ConFirm`. Such a tool is refused under every policy, also when your application lists its name: it no longer appears in `tools()`, and calling it is refused. If it is not a confirmation, rename it at the surface.

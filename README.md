@@ -86,6 +86,31 @@ contract. `SsePostRelayTransport` implements Fancy's client-scoped POST + SSE
 wire protocol for bounded exchanges, and `LongPollRelayTransport` does the same
 work without ever holding a connection open.
 
+### What the model reads when a call fails
+
+With Prism 0.157 the model reads the message of an exception only when its class
+says that the message is meant for it. Of this package these are:
+
+| Exception | When | Did the call run? |
+| --- | --- | --- |
+| `ToolNotOffered` | The tool is not trusted, or the surface no longer offers it. | No |
+| `AttachmentEnded` | The attachment is detached, unauthorized, or its surface is gone. | No |
+| `SurfaceChangedUnderYou` | The surface refused the call because it has changed. | No |
+| `ArgumentsRefused` | The surface refused the arguments (JSON-RPC error -32602). | No |
+| `SurfaceToolFailed` | The tool of the surface answered with an error of its own (`isError`). | Yes, perhaps in part |
+| `ResultTooLarge` | The answer is over the byte limit. | Yes |
+| `SurfaceUnavailable` | The relay answers that the surface is gone. | It may have |
+
+Every other exception goes to your application's exception handler, and the model
+reads a fixed text of Prism. That is so for a missing or changed trust setting,
+the relay, the store, and every other JSON-RPC error, whose words are in the
+exception. Text of a surface is framed and limited in both cases.
+
+`ToolNotOffered` and `ResultTooLarge` are also a `ToolRefused`, and all of them a
+`HumanPlusException`, so an existing `catch` still works. If you wrote a relay
+transport of your own, the model reads what you put in a `SurfaceUnavailable`:
+write that text yourself, and never put the message of another error in it.
+
 ### Two transports, and how to choose between them
 
 **Start with `SsePostRelayTransport`.** One round trip, no polling interval,

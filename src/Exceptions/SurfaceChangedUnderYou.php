@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Prism\HumanPlus\Exceptions;
 
 use Prism\HumanPlus\Data\SurfaceRevision;
+use Prism\Prism\Contracts\HasMessageForModel;
 use Throwable;
 
 /**
@@ -44,7 +45,7 @@ use Throwable;
  * The surface's marker is not in that text: the surface wrote it, and the model
  * has no use for it. The application reads it from `$revision`.
  */
-final class SurfaceChangedUnderYou extends HumanPlusException
+final class SurfaceChangedUnderYou extends HumanPlusException implements HasMessageForModel
 {
     /** @param SurfaceRevision|null $revision the marker the refused call was pinned to, for the application */
     public function __construct(string $message = '', int $code = 0, ?Throwable $previous = null, public readonly ?SurfaceRevision $revision = null)

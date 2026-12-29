@@ -16,13 +16,15 @@ use Prism\HumanPlus\Data\ToolDefinition;
 use Prism\HumanPlus\Enums\AttachmentState;
 use Prism\HumanPlus\Enums\ChangeFeed;
 use Prism\HumanPlus\Enums\ConflictDetection;
+use Prism\HumanPlus\Exceptions\AttachmentEnded;
 use Prism\HumanPlus\Exceptions\AttachmentUnauthorized;
 use Prism\HumanPlus\Exceptions\ConflictDetectionUnavailable;
 use Prism\HumanPlus\Exceptions\HumanPlusException;
 use Prism\HumanPlus\Exceptions\SurfaceChangedUnderYou;
 use Prism\HumanPlus\Exceptions\SurfaceRevisionRejected;
+use Prism\HumanPlus\Exceptions\SurfaceToolFailed;
 use Prism\HumanPlus\Exceptions\SurfaceUnavailable;
-use Prism\HumanPlus\Exceptions\ToolRefused;
+use Prism\HumanPlus\Exceptions\ToolNotOffered;
 use Prism\HumanPlus\Security\ResultGuard;
 use Prism\HumanPlus\Security\TrustPolicy;
 use Prism\HumanPlus\Support\OwnerAddress;
@@ -224,7 +226,7 @@ final class HumanPlusManager
                 }
             }
             if (! $definition instanceof ToolDefinition) {
-                throw new ToolRefused(sprintf('Human+ tool [%s] is not trusted or was not offered.', $tool));
+                throw ToolNotOffered::named($tool);
             }
 
             // The first call is always allowed: there is no way to know what a
@@ -285,7 +287,7 @@ final class HumanPlusManager
             }
             $text = implode("\n", $texts);
             if (($result['isError'] ?? false) === true) {
-                throw new HumanPlusException($this->guard->guard($attachment->invitation->surfaceId, $tool, $text));
+                throw new SurfaceToolFailed($this->guard->guard($attachment->invitation->surfaceId, $tool, $text));
             }
 
             return $this->guard->guard($attachment->invitation->surfaceId, $tool, $text);
@@ -342,7 +344,7 @@ final class HumanPlusManager
     {
         $attachment = $this->status($owner, $id);
         if ($attachment->state !== AttachmentState::Attached) {
-            throw new HumanPlusException(sprintf('Human+ attachment is [%s]; create a new attachment to join another surface lifecycle.', $attachment->state->value));
+            throw AttachmentEnded::in($attachment->state);
         }
 
         return $attachment;

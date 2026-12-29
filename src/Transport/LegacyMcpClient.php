@@ -8,14 +8,20 @@ use Prism\HumanPlus\Contracts\RelayTransport;
 use Prism\HumanPlus\Data\SurfaceAttachment;
 use Prism\HumanPlus\Data\SurfaceRevision;
 use Prism\HumanPlus\Data\ToolDefinition;
+use Prism\HumanPlus\Exceptions\ArgumentsRefused;
 use Prism\HumanPlus\Exceptions\HumanPlusException;
+use Prism\HumanPlus\Exceptions\ResultTooLarge;
 use Prism\HumanPlus\Exceptions\SurfaceRevisionRejected;
+use Prism\HumanPlus\Exceptions\ToolRefused;
 use Prism\HumanPlus\Exceptions\UnsupportedMcpRevision;
 use Prism\HumanPlus\Security\ResultGuard;
 
 /** Does not check TrustPolicy; use HumanPlusManager. */
 final class LegacyMcpClient
 {
+    /** The JSON-RPC code for refused arguments. */
+    private const INVALID_PARAMS = -32602;
+
     /** @var array<string, true> */
     private array $initialized = [];
 
@@ -30,7 +36,7 @@ final class LegacyMcpClient
         $response = $this->request($attachment, 'initialize', [
             'protocolVersion' => '2025-06-18',
             'capabilities' => (object) [],
-            'clientInfo' => ['name' => 'prism-human-plus', 'version' => '0.6.1'],
+            'clientInfo' => ['name' => 'prism-human-plus', 'version' => '0.7.0'],
         ]);
         $version = $response['protocolVersion'] ?? null;
         if ($version !== '2025-06-18') {
@@ -143,19 +149,7 @@ final class LegacyMcpClient
                 throw new SurfaceRevisionRejected('The Fancy surface rejected the revision this call was pinned to.');
             }
 
-            // The surface's own reason used to be DISCARDED here, so a
-            // misconfigured tool, a refused argument and an internal error were
-            // one indistinguishable sentence. The reason is the only part that
-            // tells anyone what to do about it. The surface chose those words
-            // and a model may read them, so they are framed like a result.
-            $code = $error['code'] ?? null;
-            $message = $error['message'] ?? null;
-
-            throw new HumanPlusException($this->guard->guard($attachment->invitation->surfaceId, is_string($params['name'] ?? null) ? $params['name'] : $method, sprintf(
-                'Fancy surface returned a JSON-RPC error%s%s.',
-                is_scalar($code) ? ' ['.$code.']' : '',
-                is_string($message) && trim($message) !== '' ? ': '.$message : '',
-            )));
+            throw $this->protocolError($attachment, $method, $params, $error);
         }
         $result = $response['result'] ?? null;
         if (! is_array($result)) {
@@ -163,5 +157,38 @@ final class LegacyMcpClient
         }
 
         return $result;
+    }
+
+    /**
+     * The surface's own reason used to be DISCARDED here, so a misconfigured
+     * tool, a refused argument and an internal error were one
+     * indistinguishable sentence. The reason is the only part that tells anyone
+     * what to do about it. The surface chose those words, so they are framed
+     * like a result.
+     *
+     * The model reads them only when a tool call was refused for its arguments:
+     * that is the one protocol error it can answer. The others are for the
+     * application.
+     *
+     * @param  array<string, mixed>  $params
+     * @param  array<string, mixed>  $error
+     */
+    private function protocolError(SurfaceAttachment $attachment, string $method, array $params, array $error): HumanPlusException
+    {
+        $code = $error['code'] ?? null;
+        $message = $error['message'] ?? null;
+
+        try {
+            $text = $this->guard->guard($attachment->invitation->surfaceId, is_string($params['name'] ?? null) ? $params['name'] : $method, sprintf(
+                'Fancy surface returned a JSON-RPC error%s%s.',
+                is_scalar($code) ? ' ['.$code.']' : '',
+                is_string($message) && trim($message) !== '' ? ': '.$message : '',
+            ));
+        } catch (ResultTooLarge) {
+            // Whether the call ran is not known here, so not the text for a result.
+            return new ToolRefused('The error text of the Fancy surface exceeds the declared byte budget.');
+        }
+
+        return $method === 'tools/call' && $code === self::INVALID_PARAMS ? new ArgumentsRefused($text) : new HumanPlusException($text);
     }
 }

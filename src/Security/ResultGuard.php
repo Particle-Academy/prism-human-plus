@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Prism\HumanPlus\Security;
 
+use Prism\HumanPlus\Exceptions\ResultTooLarge;
 use Prism\HumanPlus\Exceptions\ToolRefused;
 
 /**
@@ -28,7 +29,7 @@ final readonly class ResultGuard
     {
         $text = self::wellFormed($text);
         if ($this->maxBytes > 0 && strlen($text) > $this->maxBytes) {
-            throw new ToolRefused('Human+ tool result exceeds the declared byte budget.');
+            throw ResultTooLarge::afterTheCall();
         }
         $nonce = bin2hex(random_bytes(8));
 
