@@ -128,7 +128,8 @@ it('answers the model with a fixed text and reports every other failure', functi
     expect(whatTheModelReads($tool))->toBe(FIXED_TEXT)
         ->and($relay->calls)->toBe($calls);
     Exceptions::assertReportedCount(1);
-    Exceptions::assertReported(fn (HumanPlusException $e): bool => $e::class === $class && str_contains($e->getMessage(), $reported));
+    Exceptions::assertReported($class);
+    expect(fn () => $tool())->toThrow($class, $reported);
 })->with([
     'an internal error of the surface' => ['tools/call', ['error' => ['code' => -32603, 'message' => 'The words of the surface.']], HumanPlusException::class, 'The words of the surface.', 1],
     'an error with a code of the surface' => ['tools/call', ['error' => ['code' => -32000, 'message' => 'The words of the surface.']], HumanPlusException::class, 'The words of the surface.', 1],
