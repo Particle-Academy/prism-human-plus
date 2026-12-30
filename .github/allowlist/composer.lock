@@ -2448,8 +2448,8 @@
             "version": "0.157.0",
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/Particle-Academy/prism/zipball/a53e5291dcbccb779d8924bbaa4181e97cfb6289",
-                "reference": "a53e5291dcbccb779d8924bbaa4181e97cfb6289"
+                "url": "https://api.github.com/repos/Particle-Academy/prism/zipball/061033e30c61ae7c2827fe849319d82a1a6bf959",
+                "reference": "061033e30c61ae7c2827fe849319d82a1a6bf959"
             },
             "require": {
                 "ext-fileinfo": "*",
