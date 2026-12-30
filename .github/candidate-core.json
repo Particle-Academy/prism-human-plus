@@ -6,8 +6,8 @@
         "type": "library",
         "dist": {
             "type": "zip",
-            "url": "https://api.github.com/repos/Particle-Academy/prism/zipball/a729c5b5aa7018e4a66020d46514b0519b0db79c",
-            "reference": "a729c5b5aa7018e4a66020d46514b0519b0db79c"
+            "url": "https://api.github.com/repos/Particle-Academy/prism/zipball/a53e5291dcbccb779d8924bbaa4181e97cfb6289",
+            "reference": "a53e5291dcbccb779d8924bbaa4181e97cfb6289"
         },
         "license": "MIT",
         "require": {
