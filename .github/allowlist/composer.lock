@@ -2445,16 +2445,16 @@
         },
         {
             "name": "particle-academy/prism",
-            "version": "v0.157.2",
+            "version": "v0.157.3",
             "source": {
                 "type": "git",
                 "url": "https://github.com/Particle-Academy/prism.git",
-                "reference": "d371eabea8f767c210aa5a4c9f2fceebc4f1f2f4"
+                "reference": "b704272d238b4641226f99ac9ee26e7e6b5b96e3"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/Particle-Academy/prism/zipball/d371eabea8f767c210aa5a4c9f2fceebc4f1f2f4",
-                "reference": "d371eabea8f767c210aa5a4c9f2fceebc4f1f2f4",
+                "url": "https://api.github.com/repos/Particle-Academy/prism/zipball/b704272d238b4641226f99ac9ee26e7e6b5b96e3",
+                "reference": "b704272d238b4641226f99ac9ee26e7e6b5b96e3",
                 "shasum": ""
             },
             "require": {
@@ -2538,8 +2538,8 @@
                     "type": "github"
                 }
             ],
-            "time": "2026-12-31T07:41:33+00:00",
-            "published-time": "2026-12-31T08:03:40+00:00"
+            "time": "2027-01-01T20:51:29+00:00",
+            "published-time": "2027-01-01T20:56:35+00:00"
         },
         {
             "name": "phpoption/phpoption",
